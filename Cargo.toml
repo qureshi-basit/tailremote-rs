@@ -1,0 +1,8 @@
+[package]
+license = "MIT"
+name = "tailremote-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Tiny browser-based remote desktop viewer served over Tailscale"
+
+[dependencies]
