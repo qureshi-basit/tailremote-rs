@@ -42,7 +42,10 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
     on a US layout). Typed characters must be ASCII. ydotool emulates absolute pointer
     moves with relative ones, so pointer acceleration can put clicks off target.
 - Other paths return 404. Other methods on the known paths return 405.
-- Unit tests cover request-line and header parsing, routing, CLI flags, input-event
+- Unit tests feed raw HTTP requests through the real request handler, in memory with no
+  socket. They check the status codes above, that `/input` needs both `--input` and the
+  header, and that a header sent after the 8 KiB head cap is not read. They also cover
+  request-line and header parsing, routing, CLI flags, input-event
   parsing/validation (including scroll bounds and drag events) and the xdotool and ydotool
   argvs. One test also runs the xdotool commands for a click, a drag, scrolls and keys
   against a headless `Xvfb`. It checks that the pointer lands where requested, and that an
@@ -79,7 +82,8 @@ on your tailnet. No cloud relay, no accounts.
 - **M2 — input events: mouse/keyboard from the page through `xdotool` (X11) / `ydotool` (Wayland)
   (in progress: `POST /input` + `--input` + clicks, drag, keys and the scroll wheel via
   xdotool (X11) and ydotool (Wayland) done and unit-tested; in CI the xdotool path runs
-  against Xvfb and an `xev` client checks which buttons and keys arrive; remaining: a
+  against Xvfb and an `xev` client checks which buttons and keys arrive; the `/input`
+  403/400 gates are tested through the request handler; remaining: a
   hands-on check on a real X11 and Wayland desktop before marking it done)**
 - M3 — WebSocket streaming with JPEG frames and dirty-region diffing
 - M4 — auth from `tailscale whois` (allow-list tailnet users/devices)
