@@ -15,14 +15,19 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
 - `GET /frame.png` takes a fresh screenshot per request by running, in order:
   `grim` (only when `WAYLAND_DISPLAY` is set), ImageMagick `import -window root`, `scrot -`.
   If none of them works it returns 503 with the reason.
-- `--input` (off by default) turns on mouse clicks, the scroll wheel and keys from the
-  page. They go to `xdotool` on X11, or to `ydotool` (1.x, needs `ydotoold` running with
+- `--input` (off by default) turns on mouse clicks and drags, the scroll wheel and keys from
+  the page. They go to `xdotool` on X11, or to `ydotool` (1.x, needs `ydotoold` running with
   access to `/dev/uinput`) when `WAYLAND_DISPLAY` is set:
-  - The page sends `POST /input?t=click&x=..&y=..&b=1..3`, `t=scroll&x=..&y=..&n=<notches>`
+  - The page sends `POST /input?t=down&x=..&y=..&b=1..3` on mousedown, `t=move&x=..&y=..`
+    while that button is held, and `t=up&...` on release. It sends one request at a time,
+    so events arrive in order, and keeps at most one move queued.
+    `t=click` (press and release in one request) also still works.
+  - Other events: `t=scroll&x=..&y=..&n=<notches>`
     (-10..=10, non-zero, negative = up), `t=key&k=<keysym>` (e.g. `Return`, `ctrl+c`) or
     `t=char&c=<code point>`. Coordinates are screen pixels, computed from the letterboxed
     `<img>`. The page banks wheel deltas into ~100 px notches, so a trackpad sends a few
     requests rather than one per tiny delta.
+  - Press/release become `mousedown`/`mouseup` (xdotool) or `click 0x4?`/`0x8?` (ydotool).
   - Scrolling moves the pointer there first, then sends `click --repeat N 4|5` (xdotool) or
     `mousemove --wheel -y ±N` (ydotool, positive = up).
   - Requests must carry an `X-Tailremote` header. Other websites can't add a custom header
@@ -38,9 +43,9 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
     moves with relative ones, so pointer acceleration can put clicks off target.
 - Other paths return 404. Other methods on the known paths return 405.
 - Unit tests cover request-line and header parsing, routing, CLI flags, input-event
-  parsing/validation (including scroll bounds) and the xdotool and ydotool argvs. Actual
-  injection (on X11 or Wayland), including the wheel direction on ydotool, and the page's
-  JavaScript have not been tested automatically.
+  parsing/validation (including scroll bounds and drag events) and the xdotool and ydotool
+  argvs. Actual injection (on X11 or Wayland), the wheel direction on ydotool, and the page's
+  JavaScript (including drag) have not been tested automatically.
 
 There is **no authentication** in the app. Anyone who can reach the bind address sees your
 screen, and with `--input` controls it, so only use `--tailscale` (and your tailnet ACLs)
@@ -67,8 +72,9 @@ on your tailnet. No cloud relay, no accounts.
 
 - **M1 — HTTP server + polled PNG frames + tailnet bind (done, built and tested in CI)**
 - **M2 — input events: mouse/keyboard from the page through `xdotool` (X11) / `ydotool` (Wayland)
-  (in progress: `POST /input` + `--input` + clicks, keys and the scroll wheel via xdotool
-  (X11) and ydotool (Wayland) done; next: pointer move/drag)**
+  (in progress: `POST /input` + `--input` + clicks, drag, keys and the scroll wheel via
+  xdotool (X11) and ydotool (Wayland) done and unit-tested; remaining: a hands-on check on a
+  real X11 and Wayland desktop before marking it done)**
 - M3 — WebSocket streaming with JPEG frames and dirty-region diffing
 - M4 — auth from `tailscale whois` (allow-list tailnet users/devices)
 - M5 — WebRTC video stream for low latency

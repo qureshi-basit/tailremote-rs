@@ -4,10 +4,25 @@
 
 use std::process::Command;
 
+/// What a button event does: a full click, or one half of a drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Press {
+    Click,
+    Down,
+    Up,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum InputEvent {
-    /// Move the pointer to screen pixel (x, y), then press and release X button 1..=3.
-    Click { x: u32, y: u32, button: u8 },
+    /// Move the pointer to screen pixel (x, y), then click, press or release X button 1..=3.
+    Button {
+        x: u32,
+        y: u32,
+        button: u8,
+        press: Press,
+    },
+    /// Move the pointer to (x, y); the page sends it while a button is held, i.e. a drag.
+    Move { x: u32, y: u32 },
     /// An X keysym, optionally with modifiers: `Return`, `ctrl+c`, `alt+Left`.
     Key(String),
     /// One printable character to type.
@@ -19,7 +34,7 @@ pub enum InputEvent {
 /// Most wheel notches in one event; bounds how long one request can keep the tool busy.
 pub const MAX_SCROLL_STEPS: i8 = 10;
 
-/// Parses `t=click&x=10&y=20&b=1`, `t=key&k=ctrl+c`, `t=char&c=97` (decimal code point)
+/// Parses `t=click&x=10&y=20&b=1` (or `t=down` / `t=up`), `t=move&x=10&y=20`, `t=key&k=ctrl+c`, `t=char&c=97` (decimal code point)
 /// or `t=scroll&x=10&y=20&n=-3` (wheel notches, negative = up).
 pub fn parse_input(query: &str) -> Result<InputEvent, String> {
     let get = |name: &str| {
@@ -34,18 +49,26 @@ pub fn parse_input(query: &str) -> Result<InputEvent, String> {
             .parse::<u32>()
             .map_err(|_| format!("`{name}` is not a number"))
     };
-    match get("t")? {
-        "click" => {
-            let button = num("b")?;
-            if !(1..=3).contains(&button) {
-                return Err("`b` must be 1, 2 or 3".into());
-            }
-            Ok(InputEvent::Click {
-                x: num("x")?,
-                y: num("y")?,
-                button: button as u8,
-            })
+    let button = |press| {
+        let button = num("b")?;
+        if !(1..=3).contains(&button) {
+            return Err("`b` must be 1, 2 or 3".to_string());
         }
+        Ok(InputEvent::Button {
+            x: num("x")?,
+            y: num("y")?,
+            button: button as u8,
+            press,
+        })
+    };
+    match get("t")? {
+        "click" => button(Press::Click),
+        "down" => button(Press::Down),
+        "up" => button(Press::Up),
+        "move" => Ok(InputEvent::Move {
+            x: num("x")?,
+            y: num("y")?,
+        }),
         "key" => {
             let k = get("k")?;
             // Keysyms and xdotool's `+` combos only; this also rules out a leading `-` option.
@@ -83,13 +106,24 @@ pub fn parse_input(query: &str) -> Result<InputEvent, String> {
 /// The xdotool argv for one event.
 pub fn xdotool_args(ev: &InputEvent) -> Vec<String> {
     match ev {
-        InputEvent::Click { x, y, button } => vec![
+        InputEvent::Button {
+            x,
+            y,
+            button,
+            press,
+        } => vec![
             "mousemove".into(),
             x.to_string(),
             y.to_string(),
-            "click".into(),
+            match press {
+                Press::Click => "click",
+                Press::Down => "mousedown",
+                Press::Up => "mouseup",
+            }
+            .into(),
             button.to_string(),
         ],
+        InputEvent::Move { x, y } => vec!["mousemove".into(), x.to_string(), y.to_string()],
         InputEvent::Key(k) => vec!["key".into(), "--".into(), k.clone()],
         InputEvent::Char(c) => vec!["type".into(), "--".into(), c.to_string()],
         // X has no wheel axis: buttons 4 and 5 are one notch up and down.
@@ -148,23 +182,37 @@ fn evdev_code(name: &str) -> Option<u16> {
 /// cannot produce (non-ASCII text, keysyms outside the table above).
 pub fn ydotool_args(ev: &InputEvent) -> Result<Vec<Vec<String>>, String> {
     let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let move_to = |x: &u32, y: &u32| {
+        argv(&[
+            "mousemove",
+            "--absolute",
+            "-x",
+            &x.to_string(),
+            "-y",
+            &y.to_string(),
+        ])
+    };
     match ev {
-        InputEvent::Click { x, y, button } => {
-            // ydotool numbers buttons left=0, right=1, middle=2 (X uses 1, 3, 2);
-            // 0xC0 adds "press then release".
-            let code = [0xC0, 0xC2, 0xC1][usize::from(*button - 1)];
+        InputEvent::Button {
+            x,
+            y,
+            button,
+            press,
+        } => {
+            // ydotool numbers buttons left=0, right=1, middle=2 (X uses 1, 3, 2); the high
+            // bits pick the action: 0x40 press, 0x80 release, 0xC0 both.
+            let flags = match press {
+                Press::Click => 0xC0,
+                Press::Down => 0x40,
+                Press::Up => 0x80,
+            };
+            let code = flags | [0, 2, 1][usize::from(*button - 1)];
             Ok(vec![
-                argv(&[
-                    "mousemove",
-                    "--absolute",
-                    "-x",
-                    &x.to_string(),
-                    "-y",
-                    &y.to_string(),
-                ]),
+                move_to(x, y),
                 argv(&["click", &format!("{code:#04X}")]),
             ])
         }
+        InputEvent::Move { x, y } => Ok(vec![move_to(x, y)]),
         InputEvent::Key(k) => {
             let mut codes = Vec::new();
             for part in k.split('+') {
@@ -189,14 +237,7 @@ pub fn ydotool_args(ev: &InputEvent) -> Result<Vec<Vec<String>>, String> {
         InputEvent::Char(c) => Err(format!("ydotool cannot type `{c}` (ASCII only)")),
         // `--wheel` sends REL_WHEEL with the -y value, where positive means up: flip the sign.
         InputEvent::Scroll { x, y, steps } => Ok(vec![
-            argv(&[
-                "mousemove",
-                "--absolute",
-                "-x",
-                &x.to_string(),
-                "-y",
-                &y.to_string(),
-            ]),
+            move_to(x, y),
             argv(&[
                 "mousemove",
                 "--wheel",
@@ -267,10 +308,11 @@ mod tests {
     fn parses_click() {
         assert_eq!(
             parse_input("t=click&x=10&y=20&b=3"),
-            Ok(InputEvent::Click {
+            Ok(InputEvent::Button {
                 x: 10,
                 y: 20,
-                button: 3
+                button: 3,
+                press: Press::Click
             })
         );
         assert!(parse_input("t=click&x=10&y=20&b=4").is_err());
@@ -320,6 +362,68 @@ mod tests {
     }
 
     #[test]
+    fn parses_drag_events() {
+        assert_eq!(
+            parse_input("t=down&x=1&y=2&b=1"),
+            Ok(InputEvent::Button {
+                x: 1,
+                y: 2,
+                button: 1,
+                press: Press::Down
+            })
+        );
+        assert!(matches!(
+            parse_input("t=up&x=1&y=2&b=3"),
+            Ok(InputEvent::Button {
+                press: Press::Up,
+                ..
+            })
+        ));
+        assert!(parse_input("t=up&x=1&y=2&b=0").is_err());
+        assert!(parse_input("t=down&x=1&y=2").is_err());
+        assert_eq!(
+            parse_input("t=move&x=7&y=8"),
+            Ok(InputEvent::Move { x: 7, y: 8 })
+        );
+        assert!(parse_input("t=move&x=7").is_err());
+    }
+
+    #[test]
+    fn builds_drag_argvs() {
+        let button = |button, press| InputEvent::Button {
+            x: 5,
+            y: 6,
+            button,
+            press,
+        };
+        assert_eq!(
+            xdotool_args(&button(1, Press::Down)),
+            ["mousemove", "5", "6", "mousedown", "1"]
+        );
+        assert_eq!(
+            xdotool_args(&button(3, Press::Up)),
+            ["mousemove", "5", "6", "mouseup", "3"]
+        );
+        assert_eq!(
+            xdotool_args(&InputEvent::Move { x: 5, y: 6 }),
+            ["mousemove", "5", "6"]
+        );
+        // ydotool: 0x40 = press only, 0x80 = release only; low bits are kernel button order.
+        assert_eq!(
+            ydotool_args(&button(1, Press::Down)).unwrap()[1],
+            ["click", "0x40"]
+        );
+        assert_eq!(
+            ydotool_args(&button(3, Press::Up)).unwrap()[1],
+            ["click", "0x81"]
+        );
+        assert_eq!(
+            ydotool_args(&InputEvent::Move { x: 5, y: 6 }).unwrap(),
+            [["mousemove", "--absolute", "-x", "5", "-y", "6"]]
+        );
+    }
+
+    #[test]
     fn builds_scroll_argvs() {
         let scroll = |steps| InputEvent::Scroll { x: 5, y: 6, steps };
         assert_eq!(
@@ -339,10 +443,11 @@ mod tests {
 
     #[test]
     fn builds_xdotool_args() {
-        let click = InputEvent::Click {
+        let click = InputEvent::Button {
             x: 5,
             y: 6,
             button: 1,
+            press: Press::Click,
         };
         assert_eq!(xdotool_args(&click), ["mousemove", "5", "6", "click", "1"]);
         assert_eq!(xdotool_args(&InputEvent::Char('-')), ["type", "--", "-"]);
@@ -354,7 +459,15 @@ mod tests {
 
     #[test]
     fn ydotool_click_reorders_buttons() {
-        let click = |button| ydotool_args(&InputEvent::Click { x: 5, y: 6, button }).unwrap();
+        let click = |button| {
+            ydotool_args(&InputEvent::Button {
+                x: 5,
+                y: 6,
+                button,
+                press: Press::Click,
+            })
+            .unwrap()
+        };
         assert_eq!(
             click(1),
             [

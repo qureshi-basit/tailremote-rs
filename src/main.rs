@@ -1,5 +1,6 @@
 //! tailremote-rs: serve a page that polls /frame.png (a fresh screenshot per request)
-//! and, with `--input`, forwards clicks, wheel scrolls and keys to xdotool (X11) or ydotool (Wayland).
+//! and, with `--input`, forwards clicks, drags, wheel scrolls and keys to xdotool (X11) or
+//! ydotool (Wayland).
 //! std-only.
 
 mod input;
@@ -20,11 +21,14 @@ img.onerror = () => setTimeout(next, 2000);
 next();
 
 // Input: the server answers 403 when started without --input; then we stop sending.
-let live = true;
+// Requests go one at a time: the server runs each on its own thread, so concurrent
+// fetches could inject a mouseup before its mousedown, or typed letters out of order.
+// `q` is a string, or a function read when its turn comes (so a queued move is current).
+let live = true, queue = Promise.resolve();
 function send(q){
-  if (!live) return;
-  fetch('/input?' + q, {method: 'POST', headers: {'X-Tailremote': '1'}})
-    .then(r => { if (r.status === 403) live = false; }).catch(() => {});
+  queue = queue.then(() => live && fetch('/input?' + (typeof q === 'function' ? q() : q),
+      {method: 'POST', headers: {'X-Tailremote': '1'}})
+    .then(r => { if (r.status === 403) live = false; })).catch(() => {});
 }
 // Screen pixel under the mouse event as `x=..&y=..`, or null outside the frame.
 function at(e){
@@ -37,11 +41,30 @@ function at(e){
   if (x < 0 || y < 0 || x >= img.naturalWidth || y >= img.naturalHeight) return null;
   return `x=${x}&y=${y}`;
 }
+// Press and release are separate events so drags work. While a button is held, at most
+// one move is queued; it sends the latest position, so moves never pile up behind a slow tool.
+let held = 0, last = null, moveQueued = false;
 img.addEventListener('mousedown', e => {
   const p = at(e);
-  if (!p) return;
-  send(`t=click&${p}&b=${e.button + 1}`);
+  if (!p || held) return;
+  held = e.button + 1;
+  last = p;
+  send(`t=down&${p}&b=${held}`);
   e.preventDefault();
+});
+document.addEventListener('mousemove', e => {
+  const p = held && at(e);
+  if (!p || p === last) return;
+  last = p;
+  if (moveQueued) return;
+  moveQueued = true;
+  send(() => { moveQueued = false; return `t=move&${last}`; });
+});
+// On document, so releasing outside the frame still ends the drag (at the last position).
+document.addEventListener('mouseup', e => {
+  if (e.button + 1 !== held) return;
+  send(`t=up&${at(e) || last}&b=${held}`);
+  held = 0;
 });
 // Wheel deltas come in pixels (deltaMode 0) or lines (1); bank them into ~100 px notches
 // so a trackpad's many tiny deltas don't each spawn a process.
