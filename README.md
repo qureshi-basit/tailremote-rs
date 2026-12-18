@@ -83,7 +83,8 @@ on your tailnet. No cloud relay, no accounts.
   (in progress: `POST /input` + `--input` + clicks, drag, keys and the scroll wheel via
   xdotool (X11) and ydotool (Wayland) done and unit-tested; in CI the xdotool path runs
   against Xvfb and an `xev` client checks which buttons and keys arrive; the `/input`
-  403/400 gates are tested through the request handler; remaining: a
+  403/400 gates are tested through the request handler; the page's own script runs under
+  Node with a stub DOM, which checks the requests it sends and that the server accepts them; remaining: a
   hands-on check on a real X11 and Wayland desktop before marking it done)**
 - M3 — WebSocket streaming with JPEG frames and dirty-region diffing
 - M4 — auth from `tailscale whois` (allow-list tailnet users/devices)
