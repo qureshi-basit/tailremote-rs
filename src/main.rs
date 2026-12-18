@@ -1,5 +1,6 @@
 //! tailremote-rs: serve a page that polls /frame.png (a fresh screenshot per request)
-//! and, with `--input`, forwards clicks and keys to xdotool. std-only.
+//! and, with `--input`, forwards clicks and keys to xdotool (X11) or ydotool (Wayland).
+//! std-only.
 
 mod input;
 
@@ -204,13 +205,16 @@ fn handle(mut stream: TcpStream, input_enabled: bool) -> std::io::Result<()> {
         Route::Input if !has_input_header => {
             text(s, "403 Forbidden", "missing X-Tailremote header")
         }
-        Route::Input => match input::parse_input(query) {
-            Err(e) => text(s, "400 Bad Request", &e),
-            Ok(ev) => match input::inject(&ev) {
-                Ok(()) => respond(s, "204 No Content", "text/plain", b""),
-                Err(e) => text(s, "503 Service Unavailable", &e),
-            },
-        },
+        Route::Input => {
+            let backend = input::Backend::detect();
+            match input::parse_input(query).and_then(|ev| backend.commands(&ev)) {
+                Err(e) => text(s, "400 Bad Request", &e),
+                Ok(cmds) => match backend.run(&cmds) {
+                    Ok(()) => respond(s, "204 No Content", "text/plain", b""),
+                    Err(e) => text(s, "503 Service Unavailable", &e),
+                },
+            }
+        }
         Route::MethodNotAllowed => text(s, "405 Method Not Allowed", "method not allowed"),
         Route::NotFound => text(s, "404 Not Found", "not found"),
     }

@@ -33,3 +33,32 @@ user values.
 Wayland support: pick `ydotool` when `WAYLAND_DISPLAY` is set (mirroring the grim/import
 choice for screenshots) and map `InputEvent` to its argv. Then add pointer move/drag and
 the scroll wheel.
+
+## 2026-12-18 — M2: Wayland input via ydotool
+
+**What changed**
+- New `ydotool_args`: clicks become `mousemove --absolute -x X -y Y` then `click 0xC?`;
+  keys become Linux evdev codes pressed in order and released in reverse
+  (`ctrl+c` → `key 29:1 46:1 46:0 29:0`); characters become `type -- c` (ASCII only).
+- New `Backend { Xdotool, Ydotool }`: `detect` picks from `WAYLAND_DISPLAY`, `commands`
+  builds one or more argvs, `run` executes them in order. It replaces `inject`.
+- An event the backend can't produce (say `é` or an unmapped key on Wayland) is now a 400
+  before anything runs, not a 503 from a failed tool.
+- Four new unit tests for the ydotool argvs; still no new crates.
+
+**Why this step**
+Under Wayland, xdotool only reaches XWayland windows, so the server was effectively
+view-only on most current desktops. With both backends behind one `commands` function,
+drag and scroll are now a new `InputEvent` variant plus one match arm per backend.
+
+**Gotcha worth sharing**
+xdotool and ydotool look interchangeable but aren't. `xdotool key ctrl+c` takes X keysym
+names. `ydotool key` (1.x) takes raw kernel key codes with an explicit press/release state,
+`29:1 46:1 46:0 29:0`, so you need your own keysym→evdev table, and letters only line up
+on a US layout. Mouse buttons are numbered differently too: in X, button 2 is middle and
+3 is right. ydotool uses kernel order, left=0, right=1, middle=2. A naive `button - 1`
+turns every right-click into a middle-click paste.
+
+**Next step**
+Pointer move/drag and the scroll wheel: send mousedown/mouseup separately with a throttled
+mousemove, and map the wheel to xdotool buttons 4/5 and ydotool's wheel option.
