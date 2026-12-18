@@ -254,3 +254,36 @@ behaves in a real browser.
 **Next step**
 Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
 and on a real X11 desktop, then mark M2 done and start M3.
+
+## 2026-12-18 — M2: shortcuts with punctuation, shift and function keys
+
+**What changed**
+- The page used to send `ctrl+` followed by the raw character, so `ctrl+/`, `ctrl+.` and
+  `ctrl+space` arrived as `k=ctrl+/` and the like. The server's keysym check rejects those,
+  so the browser got a 400 and the shortcut never happened. The page now maps punctuation
+  and space to keysym names (`ctrl+slash`, `ctrl+space`).
+- Named keys now carry shift (`shift+Tab`, `shift+Left` for selecting text) and F1–F12 are
+  sent at all. Any other single character, including AltGr symbols that some systems report
+  with ctrl+alt held, is typed as text instead of becoming an invalid combo.
+- The ydotool key table gained the US-layout punctuation keys and F1–F12 (F1..F10 are
+  evdev 59..68, F11/F12 jump to 87/88).
+- Tests: the Node page test fires six new keydowns, the ydotool test pins the new codes,
+  and the Xvfb/xev test checks `ctrl+slash` and `F5` arrive as `Control_L slash F5`.
+
+**Why this step**
+Only the hands-on desktop pass is left for M2. Writing down what to try in that pass turned
+up a whole class of everyday shortcuts (comment-line, zoom, shift+Tab) that could not work.
+Fixing them now means the hands-on session tests the finished feature, not a known gap.
+
+**Gotcha worth sharing**
+The browser's `KeyboardEvent.key` gives you the *character*, but xdotool and ydotool want
+key *names*. `ctrl+/` looks like a fine xdotool combo, yet `/` is not a keysym: its name is
+`slash`. The server checks keysyms against `[A-Za-z0-9_+]`, and that check is what stopped
+the raw character from reaching the tool, so the bug showed up as a clean 400 rather than a
+mystery keypress. The other trap: AltGr on Windows shows up as ctrl+alt, so "has modifiers,
+so it's a shortcut" mistakes `@` on a German keyboard for `ctrl+alt+@`. Typing any unmapped
+single character as text sidesteps both.
+
+**Next step**
+Hands-on check on a Wayland session with `ydotoold` and on a real X11 desktop (including the
+new shortcuts), then mark M2 done and start M3.
