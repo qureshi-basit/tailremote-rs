@@ -92,3 +92,37 @@ report positive `deltaY` for down, X calls down button 5, and the kernel's `REL_
 **Next step**
 Pointer move/drag: split clicks into `t=down` / `t=up` (xdotool `mousedown`/`mouseup`,
 ydotool `click 0x4?`/`0x8?`) plus a throttled `t=move` sent while a button is held.
+
+## 2026-12-18 — M2: pointer drag (press, move, release)
+
+**What changed**
+- `InputEvent::Click` became `InputEvent::Button { x, y, button, press }` with
+  `Press::{Click, Down, Up}`. `t=click|down|up` share one parser, and the ydotool code is
+  `action flags | kernel button` (`0xC0` click, `0x40` press, `0x80` release). New
+  `InputEvent::Move` (`t=move`).
+- xdotool: `mousemove X Y mousedown|mouseup B`, and plain `mousemove X Y` for moves.
+  ydotool reuses one `move_to` helper for clicks, moves and scrolls.
+- The page now sends mousedown, mousemove (only while that button is held) and mouseup
+  (listened for on `document`, so a release outside the frame still ends the drag) instead
+  of a single click.
+- Two new unit tests (drag parsing, drag argvs for both backends); 16 tests total, still no
+  new crates.
+
+**Why this step**
+Drag was the last input type M2 was missing: selecting text, moving windows and using
+sliders all need press and release as separate events.
+
+**Gotcha worth sharing**
+Splitting a click into two HTTP requests made ordering a correctness problem. The server
+spawns a thread per connection and each `fetch` opens its own request, so `down` and `up`
+can race and the `up` can be injected first. The remote button then stays held until the
+next click. The existing typing path had the same latent bug: fast keystrokes could land out
+of order. The fix is on the client. Chain every input request on one promise
+(`queue = queue.then(...)`), so the next one starts only after the previous response.
+That's sequential, and with process spawns of a few ms it's still fast. For moves, keep at
+most one queued and have it read the *latest* position when its turn comes (`send` accepts a
+function), so a slow `ydotool` drops intermediate points instead of replaying a backlog.
+
+**Next step**
+Hands-on check of M2 on a real X11 session and a Wayland session with `ydotoold` (clicks,
+drag, wheel direction, keys), fix whatever turns up, then mark M2 done and start M3.
