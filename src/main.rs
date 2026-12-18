@@ -83,10 +83,18 @@ img.addEventListener('contextmenu', e => e.preventDefault());
 const KEYS = {Enter: 'Return', Backspace: 'BackSpace', Tab: 'Tab', Escape: 'Escape',
   Delete: 'Delete', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down',
   Home: 'Home', End: 'End', PageUp: 'Prior', PageDown: 'Next'};
+for (let i = 1; i <= 12; i++) KEYS['F' + i] = 'F' + i;
+// Keysym names for the characters a shortcut like ctrl+/ or ctrl+space can carry.
+const PUNCT = {' ': 'space', '-': 'minus', '=': 'equal', '[': 'bracketleft',
+  ']': 'bracketright', ';': 'semicolon', "'": 'apostrophe', '`': 'grave', '\\': 'backslash',
+  ',': 'comma', '.': 'period', '/': 'slash'};
 document.addEventListener('keydown', e => {
   const mods = (e.ctrlKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + (e.metaKey ? 'super+' : '');
-  if (KEYS[e.key]) send('t=key&k=' + mods + KEYS[e.key]);
-  else if (mods && e.key.length === 1) send('t=key&k=' + mods + e.key);
+  const combo = mods && (PUNCT[e.key] || (/^[A-Za-z0-9]$/.test(e.key) && e.key));
+  if (KEYS[e.key]) send('t=key&k=' + mods + (e.shiftKey ? 'shift+' : '') + KEYS[e.key]);
+  else if (combo) send('t=key&k=' + mods + combo);
+  // Anything else one character long is typed as text, so AltGr symbols (reported with
+  // ctrl+alt on some systems) and unmapped combos type their character instead of failing.
   else if ([...e.key].length === 1) send('t=char&c=' + e.key.codePointAt(0));
   else return;
   e.preventDefault();
@@ -451,6 +459,12 @@ fire('doc', 'keydown', {key: 'Enter'});
 fire('doc', 'keydown', {key: 'c', ctrlKey: true});
 fire('doc', 'keydown', {key: 'é'});
 fire('doc', 'keydown', {key: 'Shift'});
+fire('doc', 'keydown', {key: 'Tab', shiftKey: true});
+fire('doc', 'keydown', {key: 'F5'});
+fire('doc', 'keydown', {key: '/', ctrlKey: true});
+fire('doc', 'keydown', {key: ' ', ctrlKey: true});
+fire('doc', 'keydown', {key: '@', ctrlKey: true, altKey: true}); // AltGr+q on a German layout
+fire('doc', 'keydown', {key: '-'});
 queue.then(() => console.log(sent.join('\n')));
 "#;
         let child = Command::new("node")
@@ -494,6 +508,12 @@ queue.then(() => console.log(sent.join('\n')));
                 "t=key&k=Return",
                 "t=key&k=ctrl+c",
                 "t=char&c=233",
+                "t=key&k=shift+Tab",
+                "t=key&k=F5",
+                "t=key&k=ctrl+slash",
+                "t=key&k=ctrl+space",
+                "t=char&c=64",
+                "t=char&c=45",
             ]
         );
         for q in queries {
