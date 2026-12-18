@@ -1,5 +1,5 @@
 //! tailremote-rs: serve a page that polls /frame.png (a fresh screenshot per request)
-//! and, with `--input`, forwards clicks and keys to xdotool (X11) or ydotool (Wayland).
+//! and, with `--input`, forwards clicks, wheel scrolls and keys to xdotool (X11) or ydotool (Wayland).
 //! std-only.
 
 mod input;
@@ -26,17 +26,36 @@ function send(q){
   fetch('/input?' + q, {method: 'POST', headers: {'X-Tailremote': '1'}})
     .then(r => { if (r.status === 403) live = false; }).catch(() => {});
 }
-img.addEventListener('mousedown', e => {
-  if (!img.naturalWidth) return;
+// Screen pixel under the mouse event as `x=..&y=..`, or null outside the frame.
+function at(e){
+  if (!img.naturalWidth) return null;
   // object-fit: contain letterboxes the frame; undo that to get screen pixels.
   const r = img.getBoundingClientRect();
   const s = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
   const x = Math.floor((e.clientX - r.left - (r.width - img.naturalWidth * s) / 2) / s);
   const y = Math.floor((e.clientY - r.top - (r.height - img.naturalHeight * s) / 2) / s);
-  if (x < 0 || y < 0 || x >= img.naturalWidth || y >= img.naturalHeight) return;
-  send(`t=click&x=${x}&y=${y}&b=${e.button + 1}`);
+  if (x < 0 || y < 0 || x >= img.naturalWidth || y >= img.naturalHeight) return null;
+  return `x=${x}&y=${y}`;
+}
+img.addEventListener('mousedown', e => {
+  const p = at(e);
+  if (!p) return;
+  send(`t=click&${p}&b=${e.button + 1}`);
   e.preventDefault();
 });
+// Wheel deltas come in pixels (deltaMode 0) or lines (1); bank them into ~100 px notches
+// so a trackpad's many tiny deltas don't each spawn a process.
+let wheel = 0;
+img.addEventListener('wheel', e => {
+  e.preventDefault();
+  const p = at(e);
+  if (!p) return;
+  wheel += e.deltaMode ? e.deltaY * 40 : e.deltaY;
+  const n = Math.max(-10, Math.min(10, Math.trunc(wheel / 100)));
+  if (!n) return;
+  wheel -= n * 100;
+  send(`t=scroll&${p}&n=${n}`);
+}, {passive: false});
 img.addEventListener('contextmenu', e => e.preventDefault());
 const KEYS = {Enter: 'Return', Backspace: 'BackSpace', Tab: 'Tab', Escape: 'Escape',
   Delete: 'Delete', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down',
