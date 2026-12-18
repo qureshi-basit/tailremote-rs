@@ -15,13 +15,25 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
 - `GET /frame.png` takes a fresh screenshot per request by running, in order:
   `grim` (only when `WAYLAND_DISPLAY` is set), ImageMagick `import -window root`, `scrot -`.
   If none of them works it returns 503 with the reason.
+- `--input` (off by default) turns on mouse clicks and keys from the page, sent to
+  `xdotool` (**X11 only** for now; Wayland via `ydotool` is next):
+  - The page sends `POST /input?t=click&x=..&y=..&b=1..3`, `t=key&k=<keysym>` (e.g.
+    `Return`, `ctrl+c`) or `t=char&c=<code point>`. Click coordinates are screen pixels,
+    computed from the letterboxed `<img>`.
+  - Requests must carry an `X-Tailremote` header. Other websites can't add a custom header
+    cross-origin without a CORS preflight, which the server never approves, so they can't
+    drive your desktop through your browser.
+  - Responses: 204 when the input is injected, 400 for a malformed event, 403 when input
+    is disabled or the header is missing, 503 if `xdotool` fails.
+  - Keysyms are limited to `[A-Za-z0-9_+]`, so nothing reaches xdotool as an option.
 - Other paths return 404. Other methods on the known paths return 405.
-- Unit tests cover request-line parsing, routing and bind-address config.
+- Unit tests cover request-line and header parsing, routing, CLI flags, input-event
+  parsing/validation and the xdotool argv. Actual injection and the page's JavaScript have
+  not been tested automatically.
 
-It is **view only**: no mouse or keyboard input yet. There is **no authentication** in
-the app. Anyone who can reach the bind address sees your screen, so only use `--tailscale`
-(and your tailnet ACLs) or localhost. Each frame is a full PNG, so expect a few frames per
-second at most.
+There is **no authentication** in the app. Anyone who can reach the bind address sees your
+screen, and with `--input` controls it, so only use `--tailscale` (and your tailnet ACLs)
+or localhost. Each frame is a full PNG, so expect a few frames per second at most.
 
 ## Scope
 
@@ -30,17 +42,21 @@ on your tailnet. No cloud relay, no accounts.
 
 ## Architecture
 
-- `src/main.rs`, std only: `TcpListener` with one thread per connection. It reads only
-  the request line (`parse_request_line`), picks a `Route` (`route`) and writes a
-  `Connection: close` response.
+- `src/main.rs`, std only: `TcpListener` with one thread per connection. It reads the
+  request head, capped at 8 KiB (`read_head`, `parse_request_line`), picks a `Route`
+  (`route`) and writes a `Connection: close` response.
+- `src/input.rs`: `parse_input` turns the query string into an `InputEvent`, and
+  `xdotool_args` turns that into an argv. Both are pure. `inject` runs it.
 - Screenshots come from external tools through `std::process::Command`; the PNG bytes
   from stdout are the response body.
 - `parse_bind` takes the Tailscale lookup as a closure so tests don't need Tailscale.
 
 ## Milestones
 
-- **M1 — HTTP server + polled PNG frames + tailnet bind (done, not yet compiled here: cargo was not installed when this was written)**
-- M2 — input events: mouse/keyboard from the page through `xdotool` (X11) / `ydotool` (Wayland)
+- **M1 — HTTP server + polled PNG frames + tailnet bind (done, built and tested in CI)**
+- **M2 — input events: mouse/keyboard from the page through `xdotool` (X11) / `ydotool` (Wayland)
+  (in progress: `POST /input` + `--input` + X11 clicks/keys via xdotool done; next: Wayland
+  via ydotool, then pointer move/drag and scroll)**
 - M3 — WebSocket streaming with JPEG frames and dirty-region diffing
 - M4 — auth from `tailscale whois` (allow-list tailnet users/devices)
 - M5 — WebRTC video stream for low latency
