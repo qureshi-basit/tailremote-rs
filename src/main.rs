@@ -1,6 +1,9 @@
-//! tailremote-rs M1: serve a page that polls /frame.png, a fresh screenshot per request. std-only.
+//! tailremote-rs: serve a page that polls /frame.png (a fresh screenshot per request)
+//! and, with `--input`, forwards clicks and keys to xdotool. std-only.
 
-use std::io::{BufRead, BufReader, Write};
+mod input;
+
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 
@@ -14,51 +17,141 @@ function next(){ img.src = '/frame.png?t=' + Date.now(); }
 img.onload = () => setTimeout(next, 200);
 img.onerror = () => setTimeout(next, 2000);
 next();
+
+// Input: the server answers 403 when started without --input; then we stop sending.
+let live = true;
+function send(q){
+  if (!live) return;
+  fetch('/input?' + q, {method: 'POST', headers: {'X-Tailremote': '1'}})
+    .then(r => { if (r.status === 403) live = false; }).catch(() => {});
+}
+img.addEventListener('mousedown', e => {
+  if (!img.naturalWidth) return;
+  // object-fit: contain letterboxes the frame; undo that to get screen pixels.
+  const r = img.getBoundingClientRect();
+  const s = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+  const x = Math.floor((e.clientX - r.left - (r.width - img.naturalWidth * s) / 2) / s);
+  const y = Math.floor((e.clientY - r.top - (r.height - img.naturalHeight * s) / 2) / s);
+  if (x < 0 || y < 0 || x >= img.naturalWidth || y >= img.naturalHeight) return;
+  send(`t=click&x=${x}&y=${y}&b=${e.button + 1}`);
+  e.preventDefault();
+});
+img.addEventListener('contextmenu', e => e.preventDefault());
+const KEYS = {Enter: 'Return', Backspace: 'BackSpace', Tab: 'Tab', Escape: 'Escape',
+  Delete: 'Delete', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down',
+  Home: 'Home', End: 'End', PageUp: 'Prior', PageDown: 'Next'};
+document.addEventListener('keydown', e => {
+  const mods = (e.ctrlKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + (e.metaKey ? 'super+' : '');
+  if (KEYS[e.key]) send('t=key&k=' + mods + KEYS[e.key]);
+  else if (mods && e.key.length === 1) send('t=key&k=' + mods + e.key);
+  else if ([...e.key].length === 1) send('t=char&c=' + e.key.codePointAt(0));
+  else return;
+  e.preventDefault();
+});
 </script></body></html>"#;
+
+/// Custom request header the page sends with input. Browsers will not attach a custom
+/// header cross-origin without a CORS preflight (which we never approve), so other sites
+/// cannot drive input through the user's browser.
+const INPUT_HEADER: &str = "x-tailremote:";
+
+/// Caps how much of a request we read, so a client cannot grow memory without bound.
+const MAX_HEAD_BYTES: u64 = 8 * 1024;
 
 #[derive(Debug, PartialEq)]
 pub enum Route {
     Index,
     Frame,
+    Input,
     NotFound,
     MethodNotAllowed,
 }
 
-/// Parses "GET /path?query HTTP/1.1" into (method, path without query).
-pub fn parse_request_line(line: &str) -> Option<(&str, &str)> {
+/// Parses "GET /path?query HTTP/1.1" into (method, path, query); query is "" if absent.
+pub fn parse_request_line(line: &str) -> Option<(&str, &str, &str)> {
     let mut parts = line.split_whitespace();
     let method = parts.next()?;
     let target = parts.next()?;
     parts.next().filter(|v| v.starts_with("HTTP/"))?;
-    Some((method, target.split('?').next().unwrap_or(target)))
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    Some((method, path, query))
 }
 
 pub fn route(method: &str, path: &str) -> Route {
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => Route::Index,
         ("GET", "/frame.png") => Route::Frame,
-        (_, "/") | (_, "/index.html") | (_, "/frame.png") => Route::MethodNotAllowed,
+        ("POST", "/input") => Route::Input,
+        (_, "/") | (_, "/index.html") | (_, "/frame.png") | (_, "/input") => {
+            Route::MethodNotAllowed
+        }
         _ => Route::NotFound,
     }
 }
 
-/// Returns the bind address from argv (without program name).
-/// `--bind ADDR` sets it; `--tailscale` uses `tailscale ip -4` with the default port.
-pub fn parse_bind(args: &[String], tailscale_ip: impl Fn() -> Option<String>) -> Result<String, String> {
-    match args {
-        [] => Ok("127.0.0.1:8787".into()),
-        [flag, addr] if flag.as_str() == "--bind" => Ok(addr.clone()),
-        [flag] if flag.as_str() == "--tailscale" => tailscale_ip()
-            .map(|ip| format!("{ip}:8787"))
-            .ok_or_else(|| "could not get tailnet IP from `tailscale ip -4`".into()),
-        _ => Err("usage: tailremote-rs [--bind ADDR:PORT | --tailscale]".into()),
+/// Reads the request line and headers; returns the request line and whether the
+/// input header was present.
+pub fn read_head(mut r: impl BufRead) -> std::io::Result<(String, bool)> {
+    let mut request_line = String::new();
+    r.read_line(&mut request_line)?;
+    let mut has_input_header = false;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if r.read_line(&mut line)? == 0 || line.trim_end().is_empty() {
+            break;
+        }
+        has_input_header |= line.to_ascii_lowercase().starts_with(INPUT_HEADER);
     }
+    Ok((request_line, has_input_header))
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Config {
+    pub addr: String,
+    pub input: bool,
+}
+
+const USAGE: &str = "usage: tailremote-rs [--bind ADDR:PORT | --tailscale] [--input]";
+
+/// Parses argv (without program name). `--bind ADDR` sets the address; `--tailscale` uses
+/// `tailscale ip -4` with the default port; `--input` enables mouse/keyboard control.
+pub fn parse_args(
+    args: &[String],
+    tailscale_ip: impl Fn() -> Option<String>,
+) -> Result<Config, String> {
+    let mut addr = None;
+    let mut input = false;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let next_addr = match arg.as_str() {
+            "--bind" => it.next().ok_or(USAGE)?.clone(),
+            "--tailscale" => tailscale_ip()
+                .map(|ip| format!("{ip}:8787"))
+                .ok_or("could not get tailnet IP from `tailscale ip -4`")?,
+            "--input" => {
+                input = true;
+                continue;
+            }
+            _ => return Err(USAGE.into()),
+        };
+        if addr.replace(next_addr).is_some() {
+            return Err(USAGE.into());
+        }
+    }
+    Ok(Config {
+        addr: addr.unwrap_or_else(|| "127.0.0.1:8787".into()),
+        input,
+    })
 }
 
 fn tailscale_ip() -> Option<String> {
     let out = Command::new("tailscale").args(["ip", "-4"]).output().ok()?;
     let s = String::from_utf8(out.stdout).ok()?;
-    s.lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty())
+    s.lines()
+        .next()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
 }
 
 /// Tries grim (Wayland), then ImageMagick `import`, then scrot (X11); returns PNG bytes.
@@ -89,38 +182,63 @@ fn respond(stream: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) -> st
     stream.write_all(body)
 }
 
-fn handle(mut stream: TcpStream) -> std::io::Result<()> {
-    let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line)?;
-    let r = match parse_request_line(&line) {
-        Some((m, p)) => route(m, p),
-        None => return respond(&mut stream, "400 Bad Request", "text/plain", b"bad request"),
+fn text(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Result<()> {
+    respond(stream, status, "text/plain", body.as_bytes())
+}
+
+fn handle(mut stream: TcpStream, input_enabled: bool) -> std::io::Result<()> {
+    let (line, has_input_header) = read_head(BufReader::new((&stream).take(MAX_HEAD_BYTES)))?;
+    let Some((method, path, query)) = parse_request_line(&line) else {
+        return text(&mut stream, "400 Bad Request", "bad request");
     };
-    match r {
-        Route::Index => respond(&mut stream, "200 OK", "text/html; charset=utf-8", INDEX.as_bytes()),
+    let s = &mut stream;
+    match route(method, path) {
+        Route::Index => respond(s, "200 OK", "text/html; charset=utf-8", INDEX.as_bytes()),
         Route::Frame => match screenshot() {
-            Ok(png) => respond(&mut stream, "200 OK", "image/png", &png),
-            Err(e) => respond(&mut stream, "503 Service Unavailable", "text/plain", e.as_bytes()),
+            Ok(png) => respond(s, "200 OK", "image/png", &png),
+            Err(e) => text(s, "503 Service Unavailable", &e),
         },
-        Route::MethodNotAllowed => respond(&mut stream, "405 Method Not Allowed", "text/plain", b"method not allowed"),
-        Route::NotFound => respond(&mut stream, "404 Not Found", "text/plain", b"not found"),
+        Route::Input if !input_enabled => {
+            text(s, "403 Forbidden", "input is disabled; start with --input")
+        }
+        Route::Input if !has_input_header => {
+            text(s, "403 Forbidden", "missing X-Tailremote header")
+        }
+        Route::Input => match input::parse_input(query) {
+            Err(e) => text(s, "400 Bad Request", &e),
+            Ok(ev) => match input::inject(&ev) {
+                Ok(()) => respond(s, "204 No Content", "text/plain", b""),
+                Err(e) => text(s, "503 Service Unavailable", &e),
+            },
+        },
+        Route::MethodNotAllowed => text(s, "405 Method Not Allowed", "method not allowed"),
+        Route::NotFound => text(s, "404 Not Found", "not found"),
     }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let addr = parse_bind(&args, tailscale_ip).unwrap_or_else(|e| {
+    let cfg = parse_args(&args, tailscale_ip).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
     });
-    let listener = TcpListener::bind(&addr).unwrap_or_else(|e| {
-        eprintln!("bind {addr}: {e}");
+    let listener = TcpListener::bind(&cfg.addr).unwrap_or_else(|e| {
+        eprintln!("bind {}: {e}", cfg.addr);
         std::process::exit(1);
     });
-    eprintln!("tailremote-rs serving on http://{addr}/ (no auth: anyone who can reach this address sees your screen)");
+    let who = if cfg.input {
+        "sees and controls"
+    } else {
+        "sees"
+    };
+    eprintln!(
+        "tailremote-rs serving on http://{}/ (no auth: anyone who can reach this address {who} your screen)",
+        cfg.addr
+    );
+    let input = cfg.input;
     for stream in listener.incoming().flatten() {
         std::thread::spawn(move || {
-            let _ = handle(stream);
+            let _ = handle(stream, input);
         });
     }
 }
@@ -131,8 +249,11 @@ mod tests {
 
     #[test]
     fn parses_request_line() {
-        assert_eq!(parse_request_line("GET /frame.png?t=123 HTTP/1.1\r\n"), Some(("GET", "/frame.png")));
-        assert_eq!(parse_request_line("GET / HTTP/1.0"), Some(("GET", "/")));
+        assert_eq!(
+            parse_request_line("GET /frame.png?t=123 HTTP/1.1\r\n"),
+            Some(("GET", "/frame.png", "t=123"))
+        );
+        assert_eq!(parse_request_line("GET / HTTP/1.0"), Some(("GET", "/", "")));
         assert_eq!(parse_request_line("garbage"), None);
         assert_eq!(parse_request_line("GET / FTP"), None);
     }
@@ -141,19 +262,49 @@ mod tests {
     fn routes() {
         assert_eq!(route("GET", "/"), Route::Index);
         assert_eq!(route("GET", "/frame.png"), Route::Frame);
+        assert_eq!(route("POST", "/input"), Route::Input);
+        assert_eq!(route("GET", "/input"), Route::MethodNotAllowed);
         assert_eq!(route("POST", "/frame.png"), Route::MethodNotAllowed);
         assert_eq!(route("GET", "/etc/passwd"), Route::NotFound);
     }
 
     #[test]
-    fn bind_config() {
+    fn reads_head_and_detects_input_header() {
+        let req = "POST /input?t=char&c=97 HTTP/1.1\r\nHost: x\r\nX-Tailremote: 1\r\n\r\nbody";
+        let (line, marked) = read_head(req.as_bytes()).unwrap();
+        assert_eq!(line, "POST /input?t=char&c=97 HTTP/1.1\r\n");
+        assert!(marked);
+
+        let plain = "POST /input HTTP/1.1\r\nHost: x\r\n\r\nX-Tailremote: 1\r\n";
+        assert!(
+            !read_head(plain.as_bytes()).unwrap().1,
+            "body is not a header"
+        );
+    }
+
+    #[test]
+    fn args_config() {
         fn s(v: &[&str]) -> Vec<String> {
             v.iter().map(|x| x.to_string()).collect()
         }
-        assert_eq!(parse_bind(&[], || None).unwrap(), "127.0.0.1:8787");
-        assert_eq!(parse_bind(&s(&["--bind", "0.0.0.0:9000"]), || None).unwrap(), "0.0.0.0:9000");
-        assert_eq!(parse_bind(&s(&["--tailscale"]), || Some("100.64.0.1".into())).unwrap(), "100.64.0.1:8787");
-        assert!(parse_bind(&s(&["--tailscale"]), || None).is_err());
-        assert!(parse_bind(&s(&["--nope"]), || None).is_err());
+        let cfg = |addr: &str, input| Config {
+            addr: addr.into(),
+            input,
+        };
+        assert_eq!(parse_args(&[], || None), Ok(cfg("127.0.0.1:8787", false)));
+        assert_eq!(
+            parse_args(&s(&["--bind", "0.0.0.0:9000"]), || None),
+            Ok(cfg("0.0.0.0:9000", false))
+        );
+        assert_eq!(
+            parse_args(&s(&["--input", "--tailscale"]), || Some(
+                "100.64.0.1".into()
+            )),
+            Ok(cfg("100.64.0.1:8787", true))
+        );
+        assert!(parse_args(&s(&["--tailscale"]), || None).is_err());
+        assert!(parse_args(&s(&["--bind"]), || None).is_err());
+        assert!(parse_args(&s(&["--bind", "a:1", "--bind", "b:2"]), || None).is_err());
+        assert!(parse_args(&s(&["--nope"]), || None).is_err());
     }
 }
