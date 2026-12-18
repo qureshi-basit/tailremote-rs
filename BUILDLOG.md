@@ -254,3 +254,38 @@ behaves in a real browser.
 **Next step**
 Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
 and on a real X11 desktop, then mark M2 done and start M3.
+
+## 2026-12-18 — M2: shift, F-keys, punctuation shortcuts and AltGr from the page
+
+**What changed**
+- The page's keydown handler now sends shift with named keys (`shift+Tab`,
+  `shift+ctrl+Left`) and F1–F12. With ctrl/alt/super held, it sends punctuation by its
+  X keysym name (`ctrl+slash`, `ctrl+minus`, `alt+space`). A combo it can't name, like
+  `ctrl+?`, is now dropped instead of being sent to get a 400.
+- AltGr (`getModifierState('AltGraph')`) now types its character, so `@` on a German
+  layout arrives as `t=char&c=64` instead of `ctrl+alt+@`.
+- `evdev_code` gained F1–F12 and the 11 US punctuation keys, so ydotool can press every
+  key the page sends. The Node page test now fires these events and requires every `t=key`
+  request to parse *and* have a ydotool argv. The Xvfb/xev test also checks
+  `ctrl+slash` and `F5` arrive as `Control_L slash` and `F5`. 22 tests, no new crates.
+
+**Why this step**
+The remaining M2 work is a hands-on pass on a real desktop. Shift+Tab, shift+arrow
+selection, F5 and ctrl+/ are among the first keys anyone would press there, and each of
+them was broken in a way the tests could already catch. Fixing them first makes that pass
+about Wayland quirks, not about bugs CI could have found.
+
+**Gotcha worth sharing**
+`KeyboardEvent.key` already includes shift for printable keys (shift+a gives `"A"`), but
+not for named keys (shift+Tab still gives `"Tab"`). The old handler built modifiers from
+ctrl/alt/meta only. That was correct for letters and silently wrong for Tab and the arrows:
+shift+Tab arrived as plain Tab, and shift+Left moved the cursor without selecting. Also,
+the old fallback `mods && e.key.length === 1` sent `ctrl+/` verbatim. The server's keysym
+allow-list (`[A-Za-z0-9_+]`) correctly rejected it, so ctrl+/ had never worked. The fix
+was to translate to keysym names on the page, not to loosen the server's check. I checked
+that the xev test really runs and isn't skipping: changing the expected `F5` to `F6` made
+it fail with xev's log showing `keysym 0xffc2, F5`.
+
+**Next step**
+Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
+and on a real X11 desktop, then mark M2 done and start M3.

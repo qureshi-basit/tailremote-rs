@@ -83,11 +83,21 @@ img.addEventListener('contextmenu', e => e.preventDefault());
 const KEYS = {Enter: 'Return', Backspace: 'BackSpace', Tab: 'Tab', Escape: 'Escape',
   Delete: 'Delete', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down',
   Home: 'Home', End: 'End', PageUp: 'Prior', PageDown: 'Next'};
+for (let i = 1; i <= 12; i++) KEYS['F' + i] = 'F' + i;
+// In shortcuts, punctuation goes by its X keysym name (US layout); the server only takes names.
+const SYMS = {'-': 'minus', '=': 'equal', '[': 'bracketleft', ']': 'bracketright',
+  '\\': 'backslash', ';': 'semicolon', "'": 'apostrophe', ',': 'comma', '.': 'period',
+  '/': 'slash', '`': 'grave', ' ': 'space'};
 document.addEventListener('keydown', e => {
-  const mods = (e.ctrlKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + (e.metaKey ? 'super+' : '');
-  if (KEYS[e.key]) send('t=key&k=' + mods + KEYS[e.key]);
-  else if (mods && e.key.length === 1) send('t=key&k=' + mods + e.key);
-  else if ([...e.key].length === 1) send('t=char&c=' + e.key.codePointAt(0));
+  // AltGr types characters such as @ on many layouts; Windows reports it as ctrl+alt.
+  const altGr = e.getModifierState && e.getModifierState('AltGraph');
+  const mods = altGr ? '' :
+    (e.ctrlKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + (e.metaKey ? 'super+' : '');
+  // Shift goes with named keys (shift+Tab, shift+Left); in a letter it is already the case.
+  const combo = KEYS[e.key] ? (e.shiftKey ? 'shift+' : '') + mods + KEYS[e.key]
+    : mods && (/^[A-Za-z0-9]$/.test(e.key) ? mods + e.key : SYMS[e.key] && mods + SYMS[e.key]);
+  if (combo) send('t=key&k=' + combo);
+  else if (!mods && [...e.key].length === 1) send('t=char&c=' + e.key.codePointAt(0));
   else return;
   e.preventDefault();
 });
@@ -451,6 +461,16 @@ fire('doc', 'keydown', {key: 'Enter'});
 fire('doc', 'keydown', {key: 'c', ctrlKey: true});
 fire('doc', 'keydown', {key: 'é'});
 fire('doc', 'keydown', {key: 'Shift'});
+fire('doc', 'keydown', {key: 'Tab', shiftKey: true});
+fire('doc', 'keydown', {key: 'ArrowLeft', shiftKey: true, ctrlKey: true});
+fire('doc', 'keydown', {key: 'F5'});
+fire('doc', 'keydown', {key: 'T', shiftKey: true, ctrlKey: true});
+fire('doc', 'keydown', {key: '/', ctrlKey: true});
+fire('doc', 'keydown', {key: ' ', altKey: true});
+fire('doc', 'keydown', {key: '?', shiftKey: true, ctrlKey: true}); // no keysym: dropped
+fire('doc', 'keydown', {key: 'é', ctrlKey: true}); // dropped, not typed without the ctrl
+fire('doc', 'keydown', {key: '@', ctrlKey: true, altKey: true,
+  getModifierState: m => m === 'AltGraph'}); // AltGr+q on a German layout
 queue.then(() => console.log(sent.join('\n')));
 "#;
         let child = Command::new("node")
@@ -494,10 +514,25 @@ queue.then(() => console.log(sent.join('\n')));
                 "t=key&k=Return",
                 "t=key&k=ctrl+c",
                 "t=char&c=233",
+                "t=key&k=shift+Tab",
+                "t=key&k=shift+ctrl+Left",
+                "t=key&k=F5",
+                "t=key&k=ctrl+T",
+                "t=key&k=ctrl+slash",
+                "t=key&k=alt+space",
+                "t=char&c=64",
             ]
         );
+        // Every request must parse, and every key must have a Wayland mapping too (typed
+        // non-ASCII characters are a documented ydotool limit, so `é` is exempt).
         for q in queries {
-            assert!(input::parse_input(q).is_ok(), "server rejects `{q}`");
+            let ev = input::parse_input(q).unwrap_or_else(|e| panic!("server rejects `{q}`: {e}"));
+            if matches!(ev, input::InputEvent::Key(_)) {
+                assert!(
+                    input::ydotool_args(&ev).is_ok(),
+                    "no ydotool argv for `{q}`"
+                );
+            }
         }
     }
 
