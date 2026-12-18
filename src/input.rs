@@ -12,9 +12,15 @@ pub enum InputEvent {
     Key(String),
     /// One printable character to type.
     Char(char),
+    /// Move the pointer to (x, y), then turn the wheel `steps` notches (positive = down).
+    Scroll { x: u32, y: u32, steps: i8 },
 }
 
-/// Parses `t=click&x=10&y=20&b=1`, `t=key&k=ctrl+c` or `t=char&c=97` (decimal code point).
+/// Most wheel notches in one event; bounds how long one request can keep the tool busy.
+pub const MAX_SCROLL_STEPS: i8 = 10;
+
+/// Parses `t=click&x=10&y=20&b=1`, `t=key&k=ctrl+c`, `t=char&c=97` (decimal code point)
+/// or `t=scroll&x=10&y=20&n=-3` (wheel notches, negative = up).
 pub fn parse_input(query: &str) -> Result<InputEvent, String> {
     let get = |name: &str| {
         query
@@ -56,6 +62,20 @@ pub fn parse_input(query: &str) -> Result<InputEvent, String> {
             .filter(|c| !c.is_control())
             .map(InputEvent::Char)
             .ok_or_else(|| "`c` is not a printable character".into()),
+        "scroll" => {
+            let steps = get("n")?
+                .parse::<i8>()
+                .ok()
+                .filter(|n| *n != 0 && n.unsigned_abs() <= MAX_SCROLL_STEPS.unsigned_abs())
+                .ok_or(format!(
+                    "`n` must be a non-zero step count within ±{MAX_SCROLL_STEPS}"
+                ))?;
+            Ok(InputEvent::Scroll {
+                x: num("x")?,
+                y: num("y")?,
+                steps,
+            })
+        }
         other => Err(format!("unknown event type `{other}`")),
     }
 }
@@ -72,6 +92,16 @@ pub fn xdotool_args(ev: &InputEvent) -> Vec<String> {
         ],
         InputEvent::Key(k) => vec!["key".into(), "--".into(), k.clone()],
         InputEvent::Char(c) => vec!["type".into(), "--".into(), c.to_string()],
+        // X has no wheel axis: buttons 4 and 5 are one notch up and down.
+        InputEvent::Scroll { x, y, steps } => vec![
+            "mousemove".into(),
+            x.to_string(),
+            y.to_string(),
+            "click".into(),
+            "--repeat".into(),
+            steps.unsigned_abs().to_string(),
+            if *steps < 0 { "4" } else { "5" }.into(),
+        ],
     }
 }
 
@@ -157,6 +187,25 @@ pub fn ydotool_args(ev: &InputEvent) -> Result<Vec<Vec<String>>, String> {
         }
         InputEvent::Char(c) if c.is_ascii() => Ok(vec![argv(&["type", "--", &c.to_string()])]),
         InputEvent::Char(c) => Err(format!("ydotool cannot type `{c}` (ASCII only)")),
+        // `--wheel` sends REL_WHEEL with the -y value, where positive means up: flip the sign.
+        InputEvent::Scroll { x, y, steps } => Ok(vec![
+            argv(&[
+                "mousemove",
+                "--absolute",
+                "-x",
+                &x.to_string(),
+                "-y",
+                &y.to_string(),
+            ]),
+            argv(&[
+                "mousemove",
+                "--wheel",
+                "-x",
+                "0",
+                "-y",
+                &(-steps).to_string(),
+            ]),
+        ]),
     }
 }
 
@@ -246,8 +295,46 @@ mod tests {
         assert_eq!(parse_input("t=char&c=233"), Ok(InputEvent::Char('é')));
         assert!(parse_input("t=char&c=10").is_err()); // newline is a control char
         assert!(parse_input("t=char&c=55296").is_err()); // lone surrogate
-        assert!(parse_input("t=scroll").is_err());
+        assert!(parse_input("t=wiggle").is_err());
         assert!(parse_input("").is_err());
+    }
+
+    #[test]
+    fn parses_scroll_within_bounds() {
+        assert_eq!(
+            parse_input("t=scroll&x=1&y=2&n=-3"),
+            Ok(InputEvent::Scroll {
+                x: 1,
+                y: 2,
+                steps: -3
+            })
+        );
+        assert!(parse_input("t=scroll&x=1&y=2&n=10").is_ok());
+        for bad in ["0", "11", "-11", "-128", "300", "1.5", ""] {
+            assert!(
+                parse_input(&format!("t=scroll&x=1&y=2&n={bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(parse_input("t=scroll&x=1&n=1").is_err());
+    }
+
+    #[test]
+    fn builds_scroll_argvs() {
+        let scroll = |steps| InputEvent::Scroll { x: 5, y: 6, steps };
+        assert_eq!(
+            xdotool_args(&scroll(-3)),
+            ["mousemove", "5", "6", "click", "--repeat", "3", "4"]
+        );
+        assert_eq!(xdotool_args(&scroll(2))[5..], ["2", "5"]);
+        assert_eq!(
+            ydotool_args(&scroll(2)).unwrap(),
+            [
+                vec!["mousemove", "--absolute", "-x", "5", "-y", "6"],
+                vec!["mousemove", "--wheel", "-x", "0", "-y", "-2"]
+            ]
+        );
+        assert_eq!(ydotool_args(&scroll(-1)).unwrap()[1][5], "1");
     }
 
     #[test]

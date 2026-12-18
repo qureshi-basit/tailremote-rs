@@ -62,3 +62,33 @@ turns every right-click into a middle-click paste.
 **Next step**
 Pointer move/drag and the scroll wheel: send mousedown/mouseup separately with a throttled
 mousemove, and map the wheel to xdotool buttons 4/5 and ydotool's wheel option.
+
+## 2026-12-18 — M2: scroll wheel input
+
+**What changed**
+- New `InputEvent::Scroll { x, y, steps }` parsed from `t=scroll&x=..&y=..&n=..`; `n` must
+  be a non-zero `i8` within ±10 (`MAX_SCROLL_STEPS`), so one request can't queue thousands
+  of clicks.
+- xdotool: `mousemove X Y click --repeat N 4|5`. ydotool: absolute move, then
+  `mousemove --wheel -x 0 -y -N`.
+- The page's click-coordinate math moved into a shared `at(e)` helper; a non-passive
+  `wheel` listener banks deltas into ~100 px notches and posts them.
+- Two new unit tests (bounds, including `-128`, and both argvs); still no new crates.
+
+**Why this step**
+Scrolling is the most-missed input after clicking: without it, a remote browser or
+terminal is stuck on its first screen. It fits the existing one-request-per-event model, so
+it shipped without touching the click path. Drag needs separate press/release events,
+which is a bigger change to that model.
+
+**Gotcha worth sharing**
+Validating a signed count with `n.abs() <= 10` has a hidden bug: `parse::<i8>("-128")`
+succeeds, and `(-128i8).abs()` overflows. Debug builds panic (killing that connection's
+thread); release builds wrap to `-128`, which passes `<= 10`. `unsigned_abs()` returns
+`128u8` and the check rejects it. Also, the three layers disagree on direction: browsers
+report positive `deltaY` for down, X calls down button 5, and the kernel's `REL_WHEEL`
+(what ydotool's `--wheel -y` emits) is positive for *up*, so ydotool needs a sign flip.
+
+**Next step**
+Pointer move/drag: split clicks into `t=down` / `t=up` (xdotool `mousedown`/`mouseup`,
+ydotool `click 0x4?`/`0x8?`) plus a throttled `t=move` sent while a button is held.
