@@ -24,7 +24,12 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
     `t=click` (press and release in one request) also still works.
   - Other events: `t=scroll&x=..&y=..&n=<notches>`
     (-10..=10, non-zero, negative = up), `t=key&k=<keysym>` (e.g. `Return`, `ctrl+c`) or
-    `t=char&c=<code point>`. Coordinates are screen pixels, computed from the letterboxed
+    `t=char&c=<code point>`. The page sends named keys (arrows, Tab, F1–F12, …) as `t=key`
+    with any held modifiers, shift included (`shift+Tab`). Shortcuts with ctrl/alt/super
+    become `t=key` too, using the X keysym name for punctuation (`ctrl+slash`); a shortcut
+    on a symbol with no name in that table, like `ctrl+?`, is not sent. Plain text and
+    AltGr characters (`@` on a German layout) are sent as `t=char`.
+    Coordinates are screen pixels, computed from the letterboxed
     `<img>`. The page banks wheel deltas into ~100 px notches, so a trackpad sends a few
     requests rather than one per tiny delta.
   - Press/release become `mousedown`/`mouseup` (xdotool) or `click 0x4?`/`0x8?` (ydotool).
@@ -38,8 +43,8 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
     503 if `xdotool`/`ydotool` fails.
   - Keysyms are limited to `[A-Za-z0-9_+]`, so nothing reaches the tool as an option.
   - Wayland limits: `ydotool key` takes Linux key codes, not keysyms, so only the keys
-    the page sends are mapped (modifiers, arrows, Return, Tab, etc., and letters/digits
-    on a US layout). Typed characters must be ASCII. ydotool emulates absolute pointer
+    the page sends are mapped (modifiers, arrows, Return, Tab, F1–F12, etc., and
+    letters/digits/punctuation on a US layout). Typed characters must be ASCII. ydotool emulates absolute pointer
     moves with relative ones, so pointer acceleration can put clicks off target.
 - Other paths return 404. Other methods on the known paths return 405.
 - Unit tests feed raw HTTP requests through the real request handler, in memory with no
@@ -50,10 +55,12 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
   argvs. One test also runs the xdotool commands for a click, a drag, scrolls and keys
   against a headless `Xvfb`. It checks that the pointer lands where requested, and that an
   `xev` window receives the expected button presses (1 for clicks, 5 for scrolling down, 4
-  for up) and keysyms (`Control_L c`, `Return`, `minus`) in order. It skips locally if
-  `Xvfb`, `xdotool` or `xev` is missing; CI installs all three. Everything on Wayland
-  (ydotool, including wheel direction) and the page's JavaScript have not been tested
-  automatically.
+  for up) and keysyms (`Control_L c`, `Return`, `minus`, `Control_L slash`, `F5`) in
+  order. It skips locally if `Xvfb`, `xdotool` or `xev` is missing; CI installs all three.
+  Another test runs the page's script under Node with a stub DOM. It fires mouse, wheel
+  and key events (including shift+Tab, F5, ctrl+slash and AltGr), checks the exact requests
+  sent, and checks that the server parses each one and has a ydotool mapping for each key.
+  Nothing has been run against a real ydotool on Wayland (including wheel direction).
 
 There is **no authentication** in the app. Anyone who can reach the bind address sees your
 screen, and with `--input` controls it, so only use `--tailscale` (and your tailnet ACLs)
@@ -84,7 +91,9 @@ on your tailnet. No cloud relay, no accounts.
   xdotool (X11) and ydotool (Wayland) done and unit-tested; in CI the xdotool path runs
   against Xvfb and an `xev` client checks which buttons and keys arrive; the `/input`
   403/400 gates are tested through the request handler; the page's own script runs under
-  Node with a stub DOM, which checks the requests it sends and that the server accepts them; remaining: a
+  Node with a stub DOM, which checks the requests it sends and that the server accepts them;
+  shift with named keys, F1–F12, punctuation shortcuts and AltGr characters are mapped
+  for both backends; remaining: a
   hands-on check on a real X11 and Wayland desktop before marking it done)**
 - M3 — WebSocket streaming with JPEG frames and dirty-region diffing
 - M4 — auth from `tailscale whois` (allow-list tailnet users/devices)
