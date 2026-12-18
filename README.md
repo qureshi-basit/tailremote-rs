@@ -27,6 +27,10 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
     `t=char&c=<code point>`. Coordinates are screen pixels, computed from the letterboxed
     `<img>`. The page banks wheel deltas into ~100 px notches, so a trackpad sends a few
     requests rather than one per tiny delta.
+  - Keys: named keys (arrows, Enter, Tab, F1–F12, ...) go as `t=key` with any held
+    ctrl/alt/super/shift (`shift+Tab`). A character with ctrl/alt/super becomes a shortcut,
+    with punctuation spelled as its keysym (`ctrl+slash`, `ctrl+minus`). Other characters,
+    shifted ones included, are typed as `t=char`.
   - Press/release become `mousedown`/`mouseup` (xdotool) or `click 0x4?`/`0x8?` (ydotool).
   - Scrolling moves the pointer there first, then sends `click --repeat N 4|5` (xdotool) or
     `mousemove --wheel -y ±N` (ydotool, positive = up).
@@ -38,8 +42,8 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
     503 if `xdotool`/`ydotool` fails.
   - Keysyms are limited to `[A-Za-z0-9_+]`, so nothing reaches the tool as an option.
   - Wayland limits: `ydotool key` takes Linux key codes, not keysyms, so only the keys
-    the page sends are mapped (modifiers, arrows, Return, Tab, etc., and letters/digits
-    on a US layout). Typed characters must be ASCII. ydotool emulates absolute pointer
+    the page sends are mapped (modifiers, arrows, Return, Tab, F1–F12, etc., and
+    letters/digits/punctuation on a US layout). Typed characters must be ASCII. ydotool emulates absolute pointer
     moves with relative ones, so pointer acceleration can put clicks off target.
 - Other paths return 404. Other methods on the known paths return 405.
 - Unit tests feed raw HTTP requests through the real request handler, in memory with no
@@ -50,10 +54,12 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
   argvs. One test also runs the xdotool commands for a click, a drag, scrolls and keys
   against a headless `Xvfb`. It checks that the pointer lands where requested, and that an
   `xev` window receives the expected button presses (1 for clicks, 5 for scrolling down, 4
-  for up) and keysyms (`Control_L c`, `Return`, `minus`) in order. It skips locally if
-  `Xvfb`, `xdotool` or `xev` is missing; CI installs all three. Everything on Wayland
-  (ydotool, including wheel direction) and the page's JavaScript have not been tested
-  automatically.
+  for up) and keysyms (`Control_L c`, `Return`, `minus`, `Control_L slash`, `F5`) in
+  order. It skips locally if `Xvfb`, `xdotool` or `xev` is missing; CI installs all three.
+  Another test runs the page's script under Node with a stub DOM. It checks the exact
+  requests sent for mouse, wheel and key events, that the server parses each one, and that
+  every key the page sends has a Wayland key code. Nothing has run against a real
+  ydotool/Wayland session yet, so wheel direction and key delivery there are untested.
 
 There is **no authentication** in the app. Anyone who can reach the bind address sees your
 screen, and with `--input` controls it, so only use `--tailscale` (and your tailnet ACLs)
@@ -84,7 +90,8 @@ on your tailnet. No cloud relay, no accounts.
   xdotool (X11) and ydotool (Wayland) done and unit-tested; in CI the xdotool path runs
   against Xvfb and an `xev` client checks which buttons and keys arrive; the `/input`
   403/400 gates are tested through the request handler; the page's own script runs under
-  Node with a stub DOM, which checks the requests it sends and that the server accepts them; remaining: a
+  Node with a stub DOM, which checks the requests it sends and that the server accepts them;
+  shift+named keys, F1–F12 and punctuation shortcuts reach both backends; remaining: a
   hands-on check on a real X11 and Wayland desktop before marking it done)**
 - M3 — WebSocket streaming with JPEG frames and dirty-region diffing
 - M4 — auth from `tailscale whois` (allow-list tailnet users/devices)

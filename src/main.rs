@@ -83,10 +83,16 @@ img.addEventListener('contextmenu', e => e.preventDefault());
 const KEYS = {Enter: 'Return', Backspace: 'BackSpace', Tab: 'Tab', Escape: 'Escape',
   Delete: 'Delete', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down',
   Home: 'Home', End: 'End', PageUp: 'Prior', PageDown: 'Next'};
+for (let i = 1; i <= 12; i++) KEYS['F' + i] = 'F' + i;
+// Keysym names for shortcuts like ctrl+/; the server only accepts [A-Za-z0-9_+].
+const PUNCT = {'-': 'minus', '=': 'equal', '[': 'bracketleft', ']': 'bracketright',
+  ';': 'semicolon', "'": 'apostrophe', '`': 'grave', '\\': 'backslash', ',': 'comma',
+  '.': 'period', '/': 'slash'};
 document.addEventListener('keydown', e => {
   const mods = (e.ctrlKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + (e.metaKey ? 'super+' : '');
-  if (KEYS[e.key]) send('t=key&k=' + mods + KEYS[e.key]);
-  else if (mods && e.key.length === 1) send('t=key&k=' + mods + e.key);
+  // Shift only matters for named keys (shift+Tab); for characters it is already in e.key.
+  if (KEYS[e.key]) send('t=key&k=' + mods + (e.shiftKey ? 'shift+' : '') + KEYS[e.key]);
+  else if (mods && e.key.length === 1) send('t=key&k=' + mods + (PUNCT[e.key] || e.key));
   else if ([...e.key].length === 1) send('t=char&c=' + e.key.codePointAt(0));
   else return;
   e.preventDefault();
@@ -449,6 +455,10 @@ fire('frame', 'wheel', {clientX: 480, clientY: 500, deltaMode: 1, deltaY: -3});
 fire('frame', 'wheel', {clientX: 480, clientY: 500, deltaMode: 1, deltaY: -1});
 fire('doc', 'keydown', {key: 'Enter'});
 fire('doc', 'keydown', {key: 'c', ctrlKey: true});
+fire('doc', 'keydown', {key: 'Tab', shiftKey: true});
+fire('doc', 'keydown', {key: 'F5'});
+fire('doc', 'keydown', {key: '/', ctrlKey: true});
+fire('doc', 'keydown', {key: '?', shiftKey: true}); // shift is already in the character
 fire('doc', 'keydown', {key: 'é'});
 fire('doc', 'keydown', {key: 'Shift'});
 queue.then(() => console.log(sent.join('\n')));
@@ -493,11 +503,22 @@ queue.then(() => console.log(sent.join('\n')));
                 "t=scroll&x=960&y=540&n=-1",
                 "t=key&k=Return",
                 "t=key&k=ctrl+c",
+                "t=key&k=shift+Tab",
+                "t=key&k=F5",
+                "t=key&k=ctrl+slash",
+                "t=char&c=63",
                 "t=char&c=233",
             ]
         );
         for q in queries {
-            assert!(input::parse_input(q).is_ok(), "server rejects `{q}`");
+            let ev = input::parse_input(q).unwrap_or_else(|e| panic!("server rejects `{q}`: {e}"));
+            // Every key the page sends must also exist in the Wayland (evdev) table.
+            if matches!(ev, input::InputEvent::Key(_)) {
+                assert!(
+                    input::ydotool_args(&ev).is_ok(),
+                    "no Wayland mapping for `{q}`"
+                );
+            }
         }
     }
 
