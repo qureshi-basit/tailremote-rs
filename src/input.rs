@@ -510,6 +510,94 @@ mod tests {
         assert!(ydotool_args(&InputEvent::Char('é')).is_err());
     }
 
+    /// Kills the X server even when an assertion fails mid-test.
+    struct KillOnDrop(std::process::Child);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// End to end on X11: query string -> `parse_input` -> `Backend::commands` -> the real
+    /// `xdotool`, against a headless `Xvfb`. Skips when either tool is missing, except on
+    /// CI, which installs both so this can't pass silently there.
+    #[test]
+    fn xdotool_argvs_drive_a_real_x_server() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        let skip = |why: &str| {
+            assert!(std::env::var_os("CI").is_none(), "{why} on CI");
+            eprintln!("skipped: {why}");
+        };
+        if Command::new("xdotool").arg("version").output().is_err() {
+            return skip("xdotool not installed");
+        }
+        // `-displayfd 1` makes Xvfb pick a free display and print its number on stdout.
+        // `-noreset`: by default X resets when its last client leaves, and each xdotool
+        // run is the only client, so every move would snap back to the screen centre.
+        let spawned = Command::new("Xvfb")
+            .args([
+                "-noreset",
+                "-displayfd",
+                "1",
+                "-screen",
+                "0",
+                "640x480x24",
+                "-nolisten",
+                "tcp",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut xvfb) = spawned.map(KillOnDrop) else {
+            return skip("Xvfb not installed");
+        };
+        let mut number = String::new();
+        BufReader::new(xvfb.0.stdout.take().unwrap())
+            .read_line(&mut number)
+            .unwrap();
+        assert!(!number.trim().is_empty(), "Xvfb did not start");
+        let display = format!(":{}", number.trim());
+
+        let xdotool = |args: &[String]| {
+            let out = Command::new("xdotool")
+                .args(args)
+                .env("DISPLAY", &display)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "xdotool {args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let inject = |query: &str| {
+            let ev = parse_input(query).unwrap();
+            for args in Backend::Xdotool.commands(&ev).unwrap() {
+                xdotool(&args);
+            }
+        };
+        let pointer = || xdotool(&["getmouselocation".into(), "--shell".into()]);
+
+        inject("t=click&x=100&y=50&b=1");
+        assert!(pointer().starts_with("X=100\nY=50\n"), "{}", pointer());
+
+        // A drag ends where the release happened.
+        inject("t=down&x=10&y=20&b=1");
+        inject("t=move&x=30&y=40");
+        inject("t=up&x=31&y=41&b=1");
+        assert!(pointer().starts_with("X=31\nY=41\n"), "{}", pointer());
+
+        inject("t=scroll&x=200&y=120&n=3");
+        inject("t=scroll&x=200&y=120&n=-2");
+        assert!(pointer().starts_with("X=200\nY=120\n"), "{}", pointer());
+
+        // Keys and characters that look like options must reach xdotool as values.
+        inject("t=key&k=ctrl+c");
+        inject("t=key&k=Return");
+        inject("t=char&c=45"); // '-'
+    }
+
     #[test]
     fn backend_commands_wrap_the_argv_builders() {
         let ev = InputEvent::Key("Tab".into());
