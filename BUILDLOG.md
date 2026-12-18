@@ -126,3 +126,34 @@ function), so a slow `ydotool` drops intermediate points instead of replaying a 
 **Next step**
 Hands-on check of M2 on a real X11 session and a Wayland session with `ydotoold` (clicks,
 drag, wheel direction, keys), fix whatever turns up, then mark M2 done and start M3.
+
+## 2026-12-18 — M2: run the xdotool path against a real X server (Xvfb)
+
+**What changed**
+- New test `xdotool_argvs_drive_a_real_x_server`. It starts a headless `Xvfb`, pushes
+  query strings through `parse_input` → `Backend::commands` → the real `xdotool`, and
+  checks with `getmouselocation` that the pointer lands at each click, drag end and
+  scroll position. It also runs `ctrl+c`, `Return` and a `-` character.
+- CI installs `xvfb` and `xdotool`. The test skips when either is missing, but fails
+  instead of skipping when `CI` is set, so CI can't go green just because the tools were
+  absent.
+- `-displayfd 1` lets Xvfb pick a free display, and a `Drop` guard kills it even when an
+  assertion fails. No production code changed, and no new crates.
+
+**Why this step**
+Until now, the tests only compared argv vectors with what I expected xdotool to accept. A
+typo in a chained command (`mousemove X Y click --repeat N 4`) would pass them all. This is
+the automatable part of M2's remaining "hands-on check". It runs on every push, not once.
+
+**Gotcha worth sharing**
+The first run failed: every `xdotool mousemove` returned success, and the pointer stayed at
+the centre of the screen (320,240 on 640x480). Relative moves, `--screen` and `--window`
+all did the same. The cause wasn't xdotool. By default an X server *resets* when its last
+client disconnects, and in a test each `xdotool` call is the only client. Every move worked,
+then the server reset and put the pointer back in the centre before the next command could
+read it. `Xvfb -noreset` fixes it. On a real desktop the window manager stays connected, so
+this never shows up there, only in a CI-style headless setup.
+
+**Next step**
+Hands-on check on a real X11 desktop and a Wayland session with `ydotoold` (button and key
+delivery to an app, wheel direction on ydotool), then mark M2 done and start M3.
