@@ -157,3 +157,34 @@ this never shows up there, only in a CI-style headless setup.
 **Next step**
 Hands-on check on a real X11 desktop and a Wayland session with `ydotoold` (button and key
 delivery to an app, wheel direction on ydotool), then mark M2 done and start M3.
+
+## 2026-12-18 — M2: check X11 button and key delivery with an xev client
+
+**What changed**
+- The Xvfb test now also starts `xev` (a 300x300 window at the origin) as the
+  "application". It waits for the window with `xdotool search --sync`, injects the same
+  query strings as before, then checks the exact ButtonPress/KeyPress sequence xev saw:
+  `1, 1, 5, 5, 5, 4, 4, Control_L, c, Return, minus`.
+- New helper `xev_presses` pulls button numbers and keysym names out of xev's output.
+  It has its own unit test on a captured sample, so a parser bug can't hide a delivery bug.
+- CI installs `x11-utils` (which ships `xev`). The test still fails instead of skipping on CI.
+  No production code changed, and no new crates.
+
+**Why this step**
+The previous test proved the pointer *moved*, not that anything was *clicked* or *typed*.
+A wrong button number (say, scroll mapped to 4 when it should be 5) or a lost key would
+still have passed. This closes the X11 half of M2's remaining "button and key delivery to
+an app" gap in CI. Only Wayland/ydotool and the page's JavaScript still need hands-on checks.
+
+**Gotcha worth sharing**
+Two things made this simpler than expected. First, I didn't need to focus the xev window
+before typing: with no window manager running, the X server's default focus is
+`PointerRoot`, so key events go to whatever window is under the pointer, and the earlier
+clicks had already put it there. Second, to read xev's output reliably, don't kill xev.
+Its stdout is a pipe, so C stdio may buffer it, and SIGKILL skips the flush. Kill the X
+server instead. xev hits an X I/O error and exits normally through `exit()`, which flushes
+everything it printed. Then read the pipe to EOF.
+
+**Next step**
+Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
+and a quick pass on a real X11 desktop, then mark M2 done and start M3.

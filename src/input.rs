@@ -520,12 +520,50 @@ mod tests {
         }
     }
 
+    /// The button numbers and keysym names of the ButtonPress/KeyPress events in `xev`
+    /// output, in order. Each event is a header line followed by indented detail lines:
+    /// `    state 0x0, button 5, same_screen YES` or
+    /// `    state 0x4, keycode 54 (keysym 0x63, c), same_screen YES,`.
+    fn xev_presses(log: &str) -> Vec<String> {
+        let mut presses = Vec::new();
+        let mut in_press = false;
+        for line in log.lines() {
+            if !line.starts_with(' ') {
+                in_press =
+                    line.starts_with("ButtonPress event") || line.starts_with("KeyPress event");
+            } else if in_press {
+                if let Some((_, rest)) = line.split_once(", button ") {
+                    presses.push(format!("button {}", rest.split(',').next().unwrap()));
+                } else if let Some((_, rest)) = line.split_once("(keysym ") {
+                    let name = rest.split_once(", ").and_then(|(_, n)| n.split_once(')'));
+                    presses.push(name.unwrap().0.to_string());
+                }
+            }
+        }
+        presses
+    }
+
+    #[test]
+    fn reads_xev_presses() {
+        let log = "Outer window is 0x200001, inner window is 0x200002\n\n\
+            ButtonPress event, serial 18, synthetic NO, window 0x200001,\n    \
+            root 0x1d8, subw 0x0, time 1, (100,50), root:(100,50),\n    \
+            state 0x0, button 5, same_screen YES\n\n\
+            ButtonRelease event, serial 18, synthetic NO, window 0x200001,\n    \
+            state 0x1000, button 5, same_screen YES\n\n\
+            KeyPress event, serial 18, synthetic NO, window 0x200001,\n    \
+            root 0x1d8, subw 0x0, time 2, (100,50), root:(100,50),\n    \
+            state 0x4, keycode 54 (keysym 0x63, c), same_screen YES,\n    \
+            XLookupString gives 1 bytes: (03) \"\x03\"\n";
+        assert_eq!(xev_presses(log), ["button 5", "c"]);
+    }
+
     /// End to end on X11: query string -> `parse_input` -> `Backend::commands` -> the real
-    /// `xdotool`, against a headless `Xvfb`. Skips when either tool is missing, except on
-    /// CI, which installs both so this can't pass silently there.
+    /// `xdotool`, against a headless `Xvfb`, with `xev` standing in for an application. Skips
+    /// when a tool is missing, except on CI, which installs them so this can't pass silently.
     #[test]
     fn xdotool_argvs_drive_a_real_x_server() {
-        use std::io::{BufRead, BufReader};
+        use std::io::{BufRead, BufReader, Read};
         use std::process::Stdio;
 
         let skip = |why: &str| {
@@ -534,6 +572,9 @@ mod tests {
         };
         if Command::new("xdotool").arg("version").output().is_err() {
             return skip("xdotool not installed");
+        }
+        if Command::new("xev").arg("-version").output().is_err() {
+            return skip("xev not installed");
         }
         // `-displayfd 1` makes Xvfb pick a free display and print its number on stdout.
         // `-noreset`: by default X resets when its last client leaves, and each xdotool
@@ -579,6 +620,31 @@ mod tests {
         };
         let pointer = || xdotool(&["getmouselocation".into(), "--shell".into()]);
 
+        // The "application": a 300x300 window at the origin, covering every point used below.
+        // With no window manager, X's default focus is PointerRoot, so keys go to it too.
+        let mut xev = Command::new("xev")
+            .args([
+                "-geometry",
+                "300x300+0+0",
+                "-event",
+                "button",
+                "-event",
+                "keyboard",
+            ])
+            .env("DISPLAY", &display)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let search = [
+            "search",
+            "--sync",
+            "--onlyvisible",
+            "--name",
+            "^Event Tester$",
+        ];
+        xdotool(&search.map(String::from));
+
         inject("t=click&x=100&y=50&b=1");
         assert!(pointer().starts_with("X=100\nY=50\n"), "{}", pointer());
 
@@ -596,6 +662,30 @@ mod tests {
         inject("t=key&k=ctrl+c");
         inject("t=key&k=Return");
         inject("t=char&c=45"); // '-'
+
+        // xev's stdout is a pipe, so C stdio may block-buffer it. Stopping the server makes
+        // xev exit on an X I/O error through `exit()`, which flushes; killing xev might not.
+        xvfb.0.kill().unwrap();
+        let mut log = String::new();
+        xev.stdout.take().unwrap().read_to_string(&mut log).unwrap();
+        xev.wait().unwrap();
+        assert_eq!(
+            xev_presses(&log),
+            [
+                "button 1", // click
+                "button 1", // drag press (its release is not a press)
+                "button 5", // n=3: three notches down
+                "button 5",
+                "button 5",
+                "button 4", // n=-2: two notches up
+                "button 4",
+                "Control_L", // ctrl+c
+                "c",
+                "Return",
+                "minus",
+            ],
+            "{log}"
+        );
     }
 
     #[test]
