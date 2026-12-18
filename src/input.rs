@@ -1,5 +1,6 @@
 //! M2 input: browser events arrive as the query string of `POST /input` and become
-//! `xdotool` arguments. Parsing is pure so it is tested without an X server.
+//! `xdotool` (X11) or `ydotool` (Wayland) commands. Parsing and argv building are pure, so
+//! they are tested without a display server.
 
 use std::process::Command;
 
@@ -74,19 +75,138 @@ pub fn xdotool_args(ev: &InputEvent) -> Vec<String> {
     }
 }
 
-/// Runs xdotool for the event. X11 only; Wayland (ydotool) is the next M2 step.
-pub fn inject(ev: &InputEvent) -> Result<(), String> {
-    let out = Command::new("xdotool")
-        .args(xdotool_args(ev))
-        .output()
-        .map_err(|e| format!("xdotool: {e}"))?;
-    if out.status.success() {
+/// Linux evdev key codes (`linux/input-event-codes.h`) for the keysyms the page sends.
+/// ydotool 1.x `key` takes these codes, not keysyms. Letters assume a US QWERTY layout.
+fn evdev_code(name: &str) -> Option<u16> {
+    let code = match name {
+        "ctrl" | "control" => 29,
+        "shift" => 42,
+        "alt" => 56,
+        "super" | "meta" => 125,
+        "Escape" => 1,
+        "BackSpace" => 14,
+        "Tab" => 15,
+        "Return" => 28,
+        "space" => 57,
+        "Home" => 102,
+        "Up" => 103,
+        "Prior" => 104,
+        "Left" => 105,
+        "Right" => 106,
+        "End" => 107,
+        "Down" => 108,
+        "Next" => 109,
+        "Delete" => 111,
+        _ => {
+            let mut chars = name.chars();
+            let c = chars.next().filter(|_| chars.next().is_none())?;
+            let rows = [
+                ("1234567890", 2),
+                ("qwertyuiop", 16),
+                ("asdfghjkl", 30),
+                ("zxcvbnm", 44),
+            ];
+            return rows
+                .iter()
+                .find_map(|(row, base)| row.find(c).map(|i| base + i as u16));
+        }
+    };
+    Some(code)
+}
+
+/// The ydotool 1.x invocations for one event. Errors for keys or characters ydotool
+/// cannot produce (non-ASCII text, keysyms outside the table above).
+pub fn ydotool_args(ev: &InputEvent) -> Result<Vec<Vec<String>>, String> {
+    let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    match ev {
+        InputEvent::Click { x, y, button } => {
+            // ydotool numbers buttons left=0, right=1, middle=2 (X uses 1, 3, 2);
+            // 0xC0 adds "press then release".
+            let code = [0xC0, 0xC2, 0xC1][usize::from(*button - 1)];
+            Ok(vec![
+                argv(&[
+                    "mousemove",
+                    "--absolute",
+                    "-x",
+                    &x.to_string(),
+                    "-y",
+                    &y.to_string(),
+                ]),
+                argv(&["click", &format!("{code:#04X}")]),
+            ])
+        }
+        InputEvent::Key(k) => {
+            let mut codes = Vec::new();
+            for part in k.split('+') {
+                // A lone uppercase letter means shift plus that letter, as in xdotool.
+                let upper = part.len() == 1 && part.as_bytes()[0].is_ascii_uppercase();
+                if upper {
+                    codes.push(42);
+                }
+                let code = if upper {
+                    evdev_code(&part.to_ascii_lowercase())
+                } else {
+                    evdev_code(part)
+                };
+                codes.push(code.ok_or(format!("no Wayland key for `{part}`"))?);
+            }
+            let mut args = vec!["key".to_string()];
+            args.extend(codes.iter().map(|c| format!("{c}:1")));
+            args.extend(codes.iter().rev().map(|c| format!("{c}:0")));
+            Ok(vec![args])
+        }
+        InputEvent::Char(c) if c.is_ascii() => Ok(vec![argv(&["type", "--", &c.to_string()])]),
+        InputEvent::Char(c) => Err(format!("ydotool cannot type `{c}` (ASCII only)")),
+    }
+}
+
+/// Which injector to use; mirrors the screenshot choice (grim when on Wayland).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Backend {
+    Xdotool,
+    Ydotool,
+}
+
+impl Backend {
+    pub fn detect() -> Self {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            Backend::Ydotool
+        } else {
+            Backend::Xdotool
+        }
+    }
+
+    fn program(self) -> &'static str {
+        match self {
+            Backend::Xdotool => "xdotool",
+            Backend::Ydotool => "ydotool",
+        }
+    }
+
+    /// The invocations (argv without program name) that inject `ev`, run in order.
+    pub fn commands(self, ev: &InputEvent) -> Result<Vec<Vec<String>>, String> {
+        match self {
+            Backend::Xdotool => Ok(vec![xdotool_args(ev)]),
+            Backend::Ydotool => ydotool_args(ev),
+        }
+    }
+
+    /// Runs the commands from `commands`, stopping at the first failure.
+    pub fn run(self, commands: &[Vec<String>]) -> Result<(), String> {
+        let tool = self.program();
+        for args in commands {
+            let out = Command::new(tool)
+                .args(args)
+                .output()
+                .map_err(|e| format!("{tool}: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "{tool} failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+        }
         Ok(())
-    } else {
-        Err(format!(
-            "xdotool failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
     }
 }
 
@@ -143,5 +263,57 @@ mod tests {
             xdotool_args(&InputEvent::Key("Return".into())),
             ["key", "--", "Return"]
         );
+    }
+
+    #[test]
+    fn ydotool_click_reorders_buttons() {
+        let click = |button| ydotool_args(&InputEvent::Click { x: 5, y: 6, button }).unwrap();
+        assert_eq!(
+            click(1),
+            [
+                vec!["mousemove", "--absolute", "-x", "5", "-y", "6"],
+                vec!["click", "0xC0"]
+            ]
+        );
+        // X button 2 is middle (ydotool 2), X button 3 is right (ydotool 1).
+        assert_eq!(click(2)[1], ["click", "0xC2"]);
+        assert_eq!(click(3)[1], ["click", "0xC1"]);
+    }
+
+    #[test]
+    fn ydotool_keys_are_evdev_codes_pressed_then_released_in_reverse() {
+        let key = |k: &str| ydotool_args(&InputEvent::Key(k.into()));
+        let ok = |k: &str| key(k).unwrap().remove(0);
+        assert_eq!(ok("Return"), ["key", "28:1", "28:0"]);
+        assert_eq!(ok("ctrl+c"), ["key", "29:1", "46:1", "46:0", "29:0"]);
+        assert_eq!(
+            ok("ctrl+alt+Left"),
+            ["key", "29:1", "56:1", "105:1", "105:0", "56:0", "29:0"]
+        );
+        // An uppercase letter adds shift, matching what xdotool does with `ctrl+C`.
+        assert_eq!(
+            ok("ctrl+C"),
+            ["key", "29:1", "42:1", "46:1", "46:0", "42:0", "29:0"]
+        );
+        assert_eq!(ok("super+1"), ["key", "125:1", "2:1", "2:0", "125:0"]);
+        assert_eq!(ok("alt+m"), ["key", "56:1", "50:1", "50:0", "56:0"]);
+        assert!(key("F13").is_err());
+        assert!(key("ctrl+Ctrl").is_err());
+    }
+
+    #[test]
+    fn ydotool_types_ascii_only() {
+        assert_eq!(
+            ydotool_args(&InputEvent::Char('-')).unwrap(),
+            [["type", "--", "-"]]
+        );
+        assert!(ydotool_args(&InputEvent::Char('é')).is_err());
+    }
+
+    #[test]
+    fn backend_commands_wrap_the_argv_builders() {
+        let ev = InputEvent::Key("Tab".into());
+        assert_eq!(Backend::Xdotool.commands(&ev), Ok(vec![xdotool_args(&ev)]));
+        assert_eq!(Backend::Ydotool.commands(&ev), ydotool_args(&ev));
     }
 }

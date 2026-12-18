@@ -15,21 +15,27 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
 - `GET /frame.png` takes a fresh screenshot per request by running, in order:
   `grim` (only when `WAYLAND_DISPLAY` is set), ImageMagick `import -window root`, `scrot -`.
   If none of them works it returns 503 with the reason.
-- `--input` (off by default) turns on mouse clicks and keys from the page, sent to
-  `xdotool` (**X11 only** for now; Wayland via `ydotool` is next):
+- `--input` (off by default) turns on mouse clicks and keys from the page. They go to
+  `xdotool` on X11, or to `ydotool` (1.x, needs `ydotoold` running with access to
+  `/dev/uinput`) when `WAYLAND_DISPLAY` is set:
   - The page sends `POST /input?t=click&x=..&y=..&b=1..3`, `t=key&k=<keysym>` (e.g.
     `Return`, `ctrl+c`) or `t=char&c=<code point>`. Click coordinates are screen pixels,
     computed from the letterboxed `<img>`.
   - Requests must carry an `X-Tailremote` header. Other websites can't add a custom header
     cross-origin without a CORS preflight, which the server never approves, so they can't
     drive your desktop through your browser.
-  - Responses: 204 when the input is injected, 400 for a malformed event, 403 when input
-    is disabled or the header is missing, 503 if `xdotool` fails.
-  - Keysyms are limited to `[A-Za-z0-9_+]`, so nothing reaches xdotool as an option.
+  - Responses: 204 when the input is injected, 400 for a malformed event (or one the
+    Wayland backend can't produce), 403 when input is disabled or the header is missing,
+    503 if `xdotool`/`ydotool` fails.
+  - Keysyms are limited to `[A-Za-z0-9_+]`, so nothing reaches the tool as an option.
+  - Wayland limits: `ydotool key` takes Linux key codes, not keysyms, so only the keys
+    the page sends are mapped (modifiers, arrows, Return, Tab, etc., and letters/digits
+    on a US layout). Typed characters must be ASCII. ydotool emulates absolute pointer
+    moves with relative ones, so pointer acceleration can put clicks off target.
 - Other paths return 404. Other methods on the known paths return 405.
 - Unit tests cover request-line and header parsing, routing, CLI flags, input-event
-  parsing/validation and the xdotool argv. Actual injection and the page's JavaScript have
-  not been tested automatically.
+  parsing/validation and the xdotool and ydotool argvs. Actual injection (on X11 or
+  Wayland) and the page's JavaScript have not been tested automatically.
 
 There is **no authentication** in the app. Anyone who can reach the bind address sees your
 screen, and with `--input` controls it, so only use `--tailscale` (and your tailnet ACLs)
@@ -45,8 +51,9 @@ on your tailnet. No cloud relay, no accounts.
 - `src/main.rs`, std only: `TcpListener` with one thread per connection. It reads the
   request head, capped at 8 KiB (`read_head`, `parse_request_line`), picks a `Route`
   (`route`) and writes a `Connection: close` response.
-- `src/input.rs`: `parse_input` turns the query string into an `InputEvent`, and
-  `xdotool_args` turns that into an argv. Both are pure. `inject` runs it.
+- `src/input.rs`: `parse_input` turns the query string into an `InputEvent`;
+  `xdotool_args` / `ydotool_args` turn that into argvs. All three are pure.
+  `Backend::detect` picks the tool from `WAYLAND_DISPLAY` and `Backend::run` runs it.
 - Screenshots come from external tools through `std::process::Command`; the PNG bytes
   from stdout are the response body.
 - `parse_bind` takes the Tailscale lookup as a closure so tests don't need Tailscale.
@@ -55,8 +62,8 @@ on your tailnet. No cloud relay, no accounts.
 
 - **M1 — HTTP server + polled PNG frames + tailnet bind (done, built and tested in CI)**
 - **M2 — input events: mouse/keyboard from the page through `xdotool` (X11) / `ydotool` (Wayland)
-  (in progress: `POST /input` + `--input` + X11 clicks/keys via xdotool done; next: Wayland
-  via ydotool, then pointer move/drag and scroll)**
+  (in progress: `POST /input` + `--input` + clicks/keys via xdotool (X11) and ydotool
+  (Wayland) done; next: pointer move/drag and scroll)**
 - M3 — WebSocket streaming with JPEG frames and dirty-region diffing
 - M4 — auth from `tailscale whois` (allow-list tailnet users/devices)
 - M5 — WebRTC video stream for low latency
