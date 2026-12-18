@@ -408,6 +408,99 @@ mod tests {
         assert!(response.ends_with("missing X-Tailremote header"));
     }
 
+    /// Runs the page's own script under Node with a stub DOM, fires browser events at it and
+    /// checks the `/input` requests it sends, then checks the server parses every one. This
+    /// pins the page/server protocol and the letterbox maths without a browser. Skips when
+    /// `node` is missing, except on CI (GitHub's Ubuntu runners ship it).
+    #[test]
+    fn page_script_sends_events_the_server_accepts() {
+        use std::process::Stdio;
+
+        let script = INDEX
+            .split_once("<script>")
+            .and_then(|(_, rest)| rest.split_once("</script>"))
+            .expect("page has one script")
+            .0;
+        // A 1920x1080 frame shown in a 960x1000 box: scale 0.5, letterboxed 230 px top and
+        // bottom, so client (480, 500) is screen (960, 540). Harness names avoid the page's.
+        let stub = r#"
+const listeners = {frame: {}, doc: {}}, sent = [];
+const on = name => ({addEventListener: (t, f) => { listeners[name][t] = f; }});
+const frame = Object.assign(on('frame'), {naturalWidth: 1920, naturalHeight: 1080,
+  getBoundingClientRect: () => ({left: 0, top: 0, width: 960, height: 1000})});
+globalThis.document = Object.assign(on('doc'), {getElementById: () => frame});
+globalThis.setTimeout = () => {};
+globalThis.fetch = (url, o) => {
+  sent.push(`${o.method} ${url} ${o.headers['X-Tailremote']}`);
+  return Promise.resolve({status: 204});
+};
+const fire = (target, type, e) =>
+  listeners[target][type]({button: 0, preventDefault() {}, ...e});
+"#;
+        let events = r#"
+fire('frame', 'mousedown', {clientX: 480, clientY: 500});
+fire('doc', 'mousemove', {clientX: 490, clientY: 500});
+fire('doc', 'mousemove', {clientX: 500, clientY: 510}); // coalesced with the one above
+fire('doc', 'mouseup', {button: 2, clientX: 500, clientY: 510}); // not the held button
+fire('doc', 'mouseup', {clientX: 500, clientY: 510});
+fire('frame', 'mousedown', {clientX: 480, clientY: 100}); // in the letterbox bar
+fire('frame', 'wheel', {clientX: 480, clientY: 500, deltaMode: 0, deltaY: 250});
+fire('frame', 'wheel', {clientX: 480, clientY: 500, deltaMode: 1, deltaY: -3});
+fire('frame', 'wheel', {clientX: 480, clientY: 500, deltaMode: 1, deltaY: -1});
+fire('doc', 'keydown', {key: 'Enter'});
+fire('doc', 'keydown', {key: 'c', ctrlKey: true});
+fire('doc', 'keydown', {key: 'é'});
+fire('doc', 'keydown', {key: 'Shift'});
+queue.then(() => console.log(sent.join('\n')));
+"#;
+        let child = Command::new("node")
+            .arg("-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let Ok(mut child) = child else {
+            assert!(std::env::var_os("CI").is_none(), "node not installed on CI");
+            return eprintln!("skipped: node not installed");
+        };
+        let program = format!("{stub}{script}{events}");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(program.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "node failed: {stderr}");
+
+        let sent = String::from_utf8(out.stdout).unwrap();
+        let queries: Vec<&str> = sent
+            .lines()
+            .map(|l| {
+                l.strip_prefix("POST /input?")
+                    .and_then(|l| l.strip_suffix(" 1"))
+                    .unwrap_or_else(|| panic!("not a POST with the input header: {l}"))
+            })
+            .collect();
+        assert_eq!(
+            queries,
+            [
+                "t=down&x=960&y=540&b=1",
+                "t=move&x=1000&y=560",
+                "t=up&x=1000&y=560&b=1",
+                "t=scroll&x=960&y=540&n=2",
+                "t=scroll&x=960&y=540&n=-1",
+                "t=key&k=Return",
+                "t=key&k=ctrl+c",
+                "t=char&c=233",
+            ]
+        );
+        for q in queries {
+            assert!(input::parse_input(q).is_ok(), "server rejects `{q}`");
+        }
+    }
+
     #[test]
     fn args_config() {
         fn s(v: &[&str]) -> Vec<String> {

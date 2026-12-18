@@ -221,3 +221,36 @@ developer's live desktop.
 **Next step**
 Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
 and on a real X11 desktop, then mark M2 done and start M3.
+
+## 2026-12-18 — M2: run the page's JavaScript under Node against the server's parser
+
+**What changed**
+- New test `page_script_sends_events_the_server_accepts`. It slices the `<script>` out of
+  the served page, puts a stub DOM in front of it (one fake `img`, `document`, `fetch`), fires
+  mousedown/mousemove/mouseup, wheel and keydown events, and checks the exact `/input`
+  requests the page sends: method, `X-Tailremote` header and query strings.
+- Each of those query strings then goes through the server's own `parse_input`, so the page
+  and the server can't drift apart on the protocol unnoticed.
+- The case covers letterbox maths (a 1920x1080 frame in a 960x1000 box), a click in the
+  letterbox bar being dropped, move coalescing, a release of a button that isn't held, wheel
+  banking in pixels and lines, and Enter, `ctrl+c` and `é`. No production code changed, and
+  no new crates. Node is preinstalled on GitHub's Ubuntu runners. The test skips without
+  `node`, except on CI.
+
+**Why this step**
+The browser side was the last M2 code with no automated check. A typo in a query key or
+the letterbox offset would only have shown up in the hands-on session. Now only Wayland
+(`ydotoold` needs `/dev/uinput`, so root) and a real-desktop pass are left.
+
+**Gotcha worth sharing**
+You don't need jsdom or a headless browser to test a small inline script. Paste a stub
+in front of it and run the result with `node -` on stdin. Classic-script top-level `let`/`const`
+share one global scope, so the code you append after the page can still `await` the page's
+own `queue` promise. I checked it bites: removing the `moveQueued` guard makes the test fail with two
+`t=move` requests where one was expected. The page's input queue only drains on microtasks,
+so every synchronous `fire()` lands before the first fetch, which is exactly how a fast mouse
+behaves in a real browser.
+
+**Next step**
+Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
+and on a real X11 desktop, then mark M2 done and start M3.
