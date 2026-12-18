@@ -254,3 +254,32 @@ behaves in a real browser.
 **Next step**
 Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
 and on a real X11 desktop, then mark M2 done and start M3.
+
+## 2026-12-18 — M2: shortcuts that used to get lost (shift+Tab, F-keys, ctrl+/)
+
+**What changed**
+- The page now sends `shift+` with named keys (`shift+Tab`), maps F1–F12, and names
+  unshifted punctuation in shortcuts (`ctrl+/` → `ctrl+slash`, `ctrl+-` → `ctrl+minus`).
+  Shortcuts it can't name, like `ctrl+?`, are dropped instead of drawing a 400.
+- The Wayland evdev table gained F1–F12 (59..68, then 87, 88) and the 11 punctuation keys.
+- The Node page test fires these keys and now also checks that every `t=key` the page sends
+  has a Wayland key code, so the JS and Rust tables can't drift apart unnoticed. The Xvfb/xev
+  test checks `ctrl+slash`, `F5` and `shift+Tab` arrive. No new crates; 22 tests.
+
+**Why this step**
+Before this, Shift+Tab silently became Tab (going forward in a form instead of back), F5 and
+the other function keys did nothing, and Ctrl+/ (comment a line in most editors) got a 400
+because `/` isn't allowed in a keysym. These are everyday keys, and fixing them in the page
+before the hands-on desktop pass means that pass checks behaviour, not missing mappings.
+
+**Gotcha worth sharing**
+`KeyboardEvent.key` already includes Shift for printable keys (`'T'`, `'?'`) but not for
+named ones (`'Tab'` stays `'Tab'`), so a modifier string built from ctrl/alt/meta looks
+complete and quietly loses Shift on exactly the keys where it changes meaning. And X itself
+agrees that Shift+Tab is its own key: the xev test sees `Shift_L` then `ISO_Left_Tab`, not
+`Tab`. Also, evdev codes aren't one block: F1–F10 are 59..68, but F11 and F12 are 87 and 88,
+added later, so `58 + n` is only right for the first ten.
+
+**Next step**
+Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
+and on a real X11 desktop, then mark M2 done and start M3.

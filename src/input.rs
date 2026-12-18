@@ -161,6 +161,24 @@ fn evdev_code(name: &str) -> Option<u16> {
         "Down" => 108,
         "Next" => 109,
         "Delete" => 111,
+        "minus" => 12,
+        "equal" => 13,
+        "bracketleft" => 26,
+        "bracketright" => 27,
+        "semicolon" => 39,
+        "apostrophe" => 40,
+        "grave" => 41,
+        "backslash" => 43,
+        "comma" => 51,
+        "period" => 52,
+        "slash" => 53,
+        // F1..F10 are contiguous; F11 and F12 were added to the table later.
+        "F11" => 87,
+        "F12" => 88,
+        f if f.starts_with('F') && f.len() > 1 => match f[1..].parse::<u16>() {
+            Ok(n @ 1..=10) => 58 + n,
+            _ => return None,
+        },
         _ => {
             let mut chars = name.chars();
             let c = chars.next().filter(|_| chars.next().is_none())?;
@@ -497,7 +515,16 @@ mod tests {
         );
         assert_eq!(ok("super+1"), ["key", "125:1", "2:1", "2:0", "125:0"]);
         assert_eq!(ok("alt+m"), ["key", "56:1", "50:1", "50:0", "56:0"]);
+        assert_eq!(ok("F1"), ["key", "59:1", "59:0"]);
+        assert_eq!(ok("F10"), ["key", "68:1", "68:0"]);
+        assert_eq!(ok("F12"), ["key", "88:1", "88:0"]);
+        assert_eq!(ok("shift+Tab"), ["key", "42:1", "15:1", "15:0", "42:0"]);
+        assert_eq!(ok("ctrl+slash"), ["key", "29:1", "53:1", "53:0", "29:0"]);
+        assert_eq!(ok("ctrl+minus"), ["key", "29:1", "12:1", "12:0", "29:0"]);
         assert!(key("F13").is_err());
+        assert!(key("F0").is_err());
+        // A lone `F` is the letter f with shift, not a function key.
+        assert_eq!(ok("F"), ["key", "42:1", "33:1", "33:0", "42:0"]);
         assert!(key("ctrl+Ctrl").is_err());
     }
 
@@ -662,6 +689,10 @@ mod tests {
         inject("t=key&k=ctrl+c");
         inject("t=key&k=Return");
         inject("t=char&c=45"); // '-'
+                               // Names the page uses for shortcuts it can't send as a single character.
+        inject("t=key&k=ctrl+slash");
+        inject("t=key&k=F5");
+        inject("t=key&k=shift+Tab");
 
         // xev's stdout is a pipe, so C stdio may block-buffer it. Stopping the server makes
         // xev exit on an X I/O error through `exit()`, which flushes; killing xev might not.
@@ -683,6 +714,11 @@ mod tests {
                 "c",
                 "Return",
                 "minus",
+                "Control_L", // ctrl+slash
+                "slash",
+                "F5",
+                "Shift_L", // shift+Tab
+                "ISO_Left_Tab",
             ],
             "{log}"
         );
