@@ -188,3 +188,36 @@ everything it printed. Then read the pipe to EOF.
 **Next step**
 Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
 and a quick pass on a real X11 desktop, then mark M2 done and start M3.
+
+## 2026-12-18 — M2: test the /input safety gates through the real handler
+
+**What changed**
+- `handle` (and `respond`/`text`) now take any `Read + Write` instead of a `TcpStream`.
+  `main` still passes the socket. Tests pass a small in-memory `Conn`, with no port and
+  no network.
+- Three new tests push raw HTTP requests through `handle`. They cover 200/404/405/400,
+  `/input` returning 403 without `--input` and 403 without `X-Tailremote` (lower-case
+  header names work too), and 400 for a bad event before any tool runs. A header placed
+  past the 8 KiB head cap is ignored.
+- CI now fails on clippy warnings (`-D warnings`) and on `cargo fmt --check`. Before, the
+  format check was `continue-on-error`. 21 tests, still no new crates.
+
+**Why this step**
+The header gate is what keeps other websites from clicking on your desktop, yet only its
+pieces (`read_head`, `route`) were tested. Nothing checked that `handle` wires them up in
+the right order. Delete a guard, or move the unguarded `Route::Input` arm above the two
+403 arms, and every old test still passed (the new ones fail). Wayland and the page's
+JavaScript need a real session. This was the remaining part of M2 that CI can check.
+
+**Gotcha worth sharing**
+Making a socket handler testable in Rust takes one signature change: `TcpStream` →
+`impl Read + Write`. The one wrinkle is `(&stream).take(n)`. It only compiles for
+`TcpStream`, because `Read` is implemented for `&TcpStream`. With a generic stream, write
+`(&mut stream).take(n)`. `Read` is implemented for `&mut R`, so the stream is borrowed
+for the head and is still usable for the response afterwards. And these tests never
+reach a request that would spawn `xdotool` or `import`, so they're safe to run on a
+developer's live desktop.
+
+**Next step**
+Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
+and on a real X11 desktop, then mark M2 done and start M3.

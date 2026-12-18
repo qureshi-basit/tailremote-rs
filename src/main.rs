@@ -6,7 +6,7 @@
 mod input;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::process::Command;
 
 const INDEX: &str = r#"<!doctype html>
@@ -216,7 +216,7 @@ fn screenshot() -> Result<Vec<u8>, String> {
     Err("no screenshot tool succeeded (tried grim/import/scrot)".into())
 }
 
-fn respond(stream: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) -> std::io::Result<()> {
+fn respond(stream: &mut impl Write, status: &str, ctype: &str, body: &[u8]) -> std::io::Result<()> {
     write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
@@ -225,12 +225,13 @@ fn respond(stream: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) -> st
     stream.write_all(body)
 }
 
-fn text(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Result<()> {
+fn text(stream: &mut impl Write, status: &str, body: &str) -> std::io::Result<()> {
     respond(stream, status, "text/plain", body.as_bytes())
 }
 
-fn handle(mut stream: TcpStream, input_enabled: bool) -> std::io::Result<()> {
-    let (line, has_input_header) = read_head(BufReader::new((&stream).take(MAX_HEAD_BYTES)))?;
+/// Serves one request. Generic over the stream so tests can drive it without a socket.
+fn handle(mut stream: impl Read + Write, input_enabled: bool) -> std::io::Result<()> {
+    let (line, has_input_header) = read_head(BufReader::new((&mut stream).take(MAX_HEAD_BYTES)))?;
     let Some((method, path, query)) = parse_request_line(&line) else {
         return text(&mut stream, "400 Bad Request", "bad request");
     };
@@ -326,6 +327,85 @@ mod tests {
             !read_head(plain.as_bytes()).unwrap().1,
             "body is not a header"
         );
+    }
+
+    /// Runs `handle` on a raw request held in memory and returns the raw response.
+    fn serve(request: &str, input_enabled: bool) -> String {
+        struct Conn {
+            request: std::io::Cursor<Vec<u8>>,
+            response: Vec<u8>,
+        }
+        impl Read for Conn {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.request.read(buf)
+            }
+        }
+        impl Write for Conn {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.response.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut conn = Conn {
+            request: std::io::Cursor::new(request.as_bytes().to_vec()),
+            response: Vec::new(),
+        };
+        handle(&mut conn, input_enabled).unwrap();
+        String::from_utf8(conn.response).unwrap()
+    }
+
+    fn status(response: &str) -> &str {
+        response.lines().next().unwrap_or("")
+    }
+
+    // None of these requests reach a screenshot or input tool, so they are safe to run on a
+    // developer's live desktop.
+    #[test]
+    fn handle_answers_with_the_right_status() {
+        let page = serve("GET / HTTP/1.1\r\n\r\n", false);
+        assert_eq!(status(&page), "HTTP/1.1 200 OK");
+        assert!(
+            page.contains("'X-Tailremote': '1'"),
+            "page sends the input header"
+        );
+
+        let not_allowed = serve("GET /input HTTP/1.1\r\n\r\n", true);
+        assert_eq!(status(&not_allowed), "HTTP/1.1 405 Method Not Allowed");
+        let missing = serve("GET /nope HTTP/1.1\r\n\r\n", true);
+        assert_eq!(status(&missing), "HTTP/1.1 404 Not Found");
+        let garbage = serve("garbage\r\n\r\n", true);
+        assert_eq!(status(&garbage), "HTTP/1.1 400 Bad Request");
+    }
+
+    #[test]
+    fn input_needs_the_flag_and_the_header() {
+        let click = "POST /input?t=click&x=1&y=1&b=1 HTTP/1.1\r\nX-Tailremote: 1\r\n\r\n";
+        let off = serve(click, false);
+        assert_eq!(status(&off), "HTTP/1.1 403 Forbidden");
+        assert!(off.ends_with("start with --input"));
+
+        let no_header = serve("POST /input?t=click&x=1&y=1&b=1 HTTP/1.1\r\n\r\n", true);
+        assert_eq!(status(&no_header), "HTTP/1.1 403 Forbidden");
+        assert!(no_header.ends_with("missing X-Tailremote header"));
+
+        // Header names are case-insensitive; a bad event is rejected before any tool runs.
+        let bad = serve(
+            "POST /input?t=bogus HTTP/1.1\r\nx-tailremote: 1\r\n\r\n",
+            true,
+        );
+        assert_eq!(status(&bad), "HTTP/1.1 400 Bad Request");
+        assert!(bad.ends_with("unknown event type `bogus`"));
+    }
+
+    #[test]
+    fn headers_past_the_size_cap_are_ignored() {
+        let padding = format!("X-Pad: {}\r\n", "a".repeat(MAX_HEAD_BYTES as usize));
+        let request = format!("POST /input?t=bogus HTTP/1.1\r\n{padding}X-Tailremote: 1\r\n\r\n");
+        let response = serve(&request, true);
+        assert_eq!(status(&response), "HTTP/1.1 403 Forbidden");
+        assert!(response.ends_with("missing X-Tailremote header"));
     }
 
     #[test]
