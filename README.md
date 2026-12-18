@@ -45,10 +45,12 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
 - Unit tests cover request-line and header parsing, routing, CLI flags, input-event
   parsing/validation (including scroll bounds and drag events) and the xdotool and ydotool
   argvs. One test also runs the xdotool commands for a click, a drag, scrolls and keys
-  against a headless `Xvfb` and checks that the pointer lands where requested. It skips
-  locally if `Xvfb` or `xdotool` is missing; CI installs both. Button and key delivery to an
-  application, everything on Wayland (ydotool, including wheel direction) and the page's
-  JavaScript have not been tested automatically.
+  against a headless `Xvfb`. It checks that the pointer lands where requested, and that an
+  `xev` window receives the expected button presses (1 for clicks, 5 for scrolling down, 4
+  for up) and keysyms (`Control_L c`, `Return`, `minus`) in order. It skips locally if
+  `Xvfb`, `xdotool` or `xev` is missing; CI installs all three. Everything on Wayland
+  (ydotool, including wheel direction) and the page's JavaScript have not been tested
+  automatically.
 
 There is **no authentication** in the app. Anyone who can reach the bind address sees your
 screen, and with `--input` controls it, so only use `--tailscale` (and your tailnet ACLs)
@@ -76,9 +78,9 @@ on your tailnet. No cloud relay, no accounts.
 - **M1 — HTTP server + polled PNG frames + tailnet bind (done, built and tested in CI)**
 - **M2 — input events: mouse/keyboard from the page through `xdotool` (X11) / `ydotool` (Wayland)
   (in progress: `POST /input` + `--input` + clicks, drag, keys and the scroll wheel via
-  xdotool (X11) and ydotool (Wayland) done and unit-tested; the xdotool path also runs
-  against Xvfb in CI; remaining: a hands-on check on a real X11 and Wayland desktop before
-  marking it done)**
+  xdotool (X11) and ydotool (Wayland) done and unit-tested; in CI the xdotool path runs
+  against Xvfb and an `xev` client checks which buttons and keys arrive; remaining: a
+  hands-on check on a real X11 and Wayland desktop before marking it done)**
 - M3 — WebSocket streaming with JPEG frames and dirty-region diffing
 - M4 — auth from `tailscale whois` (allow-list tailnet users/devices)
 - M5 — WebRTC video stream for low latency
