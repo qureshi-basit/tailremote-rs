@@ -124,7 +124,7 @@ pub fn xdotool_args(ev: &InputEvent) -> Vec<String> {
             button.to_string(),
         ],
         InputEvent::Move { x, y } => vec!["mousemove".into(), x.to_string(), y.to_string()],
-        InputEvent::Key(k) => vec!["key".into(), "--".into(), k.clone()],
+        InputEvent::Key(k) => vec!["key".into(), "--".into(), xdotool_combo(k)],
         InputEvent::Char(c) => vec!["type".into(), "--".into(), c.to_string()],
         // X has no wheel axis: buttons 4 and 5 are one notch up and down.
         InputEvent::Scroll { x, y, steps } => vec![
@@ -137,6 +137,18 @@ pub fn xdotool_args(ev: &InputEvent) -> Vec<String> {
             if *steps < 0 { "4" } else { "5" }.into(),
         ],
     }
+}
+
+/// F1..F12 go to xdotool as X keycodes (evdev code + 8). By keysym, xdotool 3.20160805 holds
+/// Alt down with them under xkb-data 2.46 (Ubuntu 26.04), whose F-key type maps Alt to level 1.
+fn xdotool_combo(k: &str) -> String {
+    k.split('+')
+        .map(|part| match part.strip_prefix('F').map(str::parse::<u8>) {
+            Some(Ok(1..=12)) => (evdev_code(part).unwrap() + 8).to_string(),
+            _ => part.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 /// Linux evdev key codes (`linux/input-event-codes.h`) for the keysyms the page sends.
@@ -473,6 +485,11 @@ mod tests {
             xdotool_args(&InputEvent::Key("Return".into())),
             ["key", "--", "Return"]
         );
+        let key = |k: &str| xdotool_args(&InputEvent::Key(k.into()));
+        assert_eq!(key("F5"), ["key", "--", "71"]);
+        assert_eq!(key("ctrl+F12"), ["key", "--", "ctrl+96"]);
+        assert_eq!(key("F"), ["key", "--", "F"]);
+        assert_eq!(key("F13"), ["key", "--", "F13"]);
     }
 
     #[test]
