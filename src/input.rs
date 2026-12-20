@@ -208,6 +208,39 @@ fn evdev_code(name: &str) -> Option<u16> {
     Some(code)
 }
 
+/// The unshifted keysym on the same US key, for keysyms that need shift: `C` -> `c`,
+/// `question` -> `slash`. xdotool works this out from the X keymap; evdev codes can't.
+fn unshifted(name: &str) -> Option<String> {
+    let base = match name {
+        "exclam" => "1",
+        "at" => "2",
+        "numbersign" => "3",
+        "dollar" => "4",
+        "percent" => "5",
+        "asciicircum" => "6",
+        "ampersand" => "7",
+        "asterisk" => "8",
+        "parenleft" => "9",
+        "parenright" => "0",
+        "underscore" => "minus",
+        "plus" => "equal",
+        "braceleft" => "bracketleft",
+        "braceright" => "bracketright",
+        "colon" => "semicolon",
+        "quotedbl" => "apostrophe",
+        "asciitilde" => "grave",
+        "bar" => "backslash",
+        "less" => "comma",
+        "greater" => "period",
+        "question" => "slash",
+        _ if name.len() == 1 && name.as_bytes()[0].is_ascii_uppercase() => {
+            return Some(name.to_ascii_lowercase());
+        }
+        _ => return None,
+    };
+    Some(base.to_string())
+}
+
 /// The ydotool 1.x invocations for one event. Errors for keys or characters ydotool
 /// cannot produce (non-ASCII text, keysyms outside the table above).
 pub fn ydotool_args(ev: &InputEvent) -> Result<Vec<Vec<String>>, String> {
@@ -246,16 +279,11 @@ pub fn ydotool_args(ev: &InputEvent) -> Result<Vec<Vec<String>>, String> {
         InputEvent::Key(k) => {
             let mut codes = Vec::new();
             for part in k.split('+') {
-                // A lone uppercase letter means shift plus that letter, as in xdotool.
-                let upper = part.len() == 1 && part.as_bytes()[0].is_ascii_uppercase();
-                if upper {
+                let base = unshifted(part);
+                if base.is_some() {
                     codes.push(42);
                 }
-                let code = if upper {
-                    evdev_code(&part.to_ascii_lowercase())
-                } else {
-                    evdev_code(part)
-                };
+                let code = evdev_code(base.as_deref().unwrap_or(part));
                 codes.push(code.ok_or(format!("no Wayland key for `{part}`"))?);
             }
             let mut args = vec!["key".to_string()];
@@ -538,6 +566,13 @@ mod tests {
         assert_eq!(ok("F12"), ["key", "88:1", "88:0"]);
         assert_eq!(ok("ctrl+slash"), ["key", "29:1", "53:1", "53:0", "29:0"]);
         assert_eq!(ok("ctrl+minus"), ["key", "29:1", "12:1", "12:0", "29:0"]);
+        // Shifted punctuation is shift plus the US key that carries it.
+        assert_eq!(
+            ok("ctrl+question"),
+            ["key", "29:1", "42:1", "53:1", "53:0", "42:0", "29:0"]
+        );
+        assert_eq!(ok("plus"), ["key", "42:1", "13:1", "13:0", "42:0"]);
+        assert_eq!(ok("at"), ["key", "42:1", "3:1", "3:0", "42:0"]);
         assert!(key("F13").is_err());
         assert!(key("F0").is_err());
         // A lone `F` is still the letter (shift+f), not a function key.
@@ -708,6 +743,8 @@ mod tests {
         inject("t=char&c=45"); // '-'
         inject("t=key&k=ctrl+slash");
         inject("t=key&k=F5");
+        inject("t=key&k=ctrl+space");
+        inject("t=key&k=ctrl+question");
 
         // xev's stdout is a pipe, so C stdio may block-buffer it. Stopping the server makes
         // xev exit on an X I/O error through `exit()`, which flushes; killing xev might not.
@@ -732,6 +769,11 @@ mod tests {
                 "Control_L", // ctrl+slash
                 "slash",
                 "F5",
+                "Control_L", // ctrl+space
+                "space",
+                "Control_L", // ctrl+question: xdotool adds the shift
+                "Shift_L",
+                "question",
             ],
             "{log}"
         );

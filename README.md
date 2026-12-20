@@ -29,8 +29,9 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
     requests rather than one per tiny delta.
   - Keys: named keys (arrows, Enter, Tab, F1–F12, ...) go as `t=key` with any held
     ctrl/alt/super/shift (`shift+Tab`). A character with ctrl/alt/super becomes a shortcut,
-    with punctuation spelled as its keysym (`ctrl+slash`, `ctrl+minus`). Other characters,
-    shifted ones included, are typed as `t=char`.
+    with space and punctuation spelled as keysyms (`ctrl+space`, `ctrl+slash`). Shifted
+    punctuation uses its own keysym (`ctrl+question`, not `ctrl+shift+slash`), and the
+    backend adds the shift. Other characters, shifted ones included, are typed as `t=char`.
   - Press/release become `mousedown`/`mouseup` (xdotool) or `click 0x4?`/`0x8?` (ydotool).
   - Scrolling moves the pointer there first, then sends `click --repeat N 4|5` (xdotool) or
     `mousemove --wheel -y ±N` (ydotool, positive = up).
@@ -54,11 +55,13 @@ Tailscale tailnet. It binds to your tailnet IP and relies on Tailscale for who c
   argvs. One test also runs the xdotool commands for a click, a drag, scrolls and keys
   against a headless `Xvfb`. It checks that the pointer lands where requested, and that an
   `xev` window receives the expected button presses (1 for clicks, 5 for scrolling down, 4
-  for up) and keysyms (`Control_L c`, `Return`, `minus`, `Control_L slash`, `F5`) in
-  order. It skips locally if `Xvfb`, `xdotool` or `xev` is missing; CI installs all three.
+  for up) and keysyms (`Control_L c`, `Return`, `minus`, `Control_L slash`, `F5`,
+  `Control_L space`, `Control_L Shift_L question`) in order. It skips locally if `Xvfb`,
+  `xdotool` or `xev` is missing; CI installs all three.
   Another test runs the page's script under Node with a stub DOM. It checks the exact
   requests sent for mouse, wheel and key events, that the server parses each one, and that
-  every key the page sends has a Wayland key code. Nothing has run against a real
+  every key sent in the test, including a shortcut on each printable ASCII character, has
+  a Wayland key code. Nothing has run against a real
   ydotool/Wayland session yet, so wheel direction and key delivery there are untested.
 
 There is **no authentication** in the app. Anyone who can reach the bind address sees your
@@ -91,7 +94,8 @@ on your tailnet. No cloud relay, no accounts.
   against Xvfb and an `xev` client checks which buttons and keys arrive; the `/input`
   403/400 gates are tested through the request handler; the page's own script runs under
   Node with a stub DOM, which checks the requests it sends and that the server accepts them;
-  shift+named keys, F1–F12 and punctuation shortcuts reach both backends; remaining: a
+  shift+named keys, F1–F12 and shortcuts on every printable ASCII character (`ctrl+space`
+  and `ctrl+?` included) map to both backends; remaining: a
   hands-on check on a real X11 and Wayland desktop before marking it done)**
 - M3 — WebSocket streaming with JPEG frames and dirty-region diffing
 - M4 — auth from `tailscale whois` (allow-list tailnet users/devices)

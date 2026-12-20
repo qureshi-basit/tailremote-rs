@@ -284,3 +284,33 @@ wrong for exactly those two keys.
 **Next step**
 Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
 and on a real X11 desktop, then mark M2 done and start M3.
+
+## 2026-12-20 — M2: shortcuts on space and shifted punctuation
+
+**What changed**
+- The page's `PUNCT` table now covers space and the 21 shifted US symbols, so pressing
+  ctrl with space, `?` or `+` sends `ctrl+space`, `ctrl+question` or `ctrl+plus`.
+- The ydotool side has a new `unshifted` helper (`question` becomes shift plus `slash`). It
+  also absorbs the old special case for uppercase letters. xdotool needed no change.
+- The Node page test now presses alt with each of the 95 printable ASCII characters and
+  checks that they map to 95 different Wayland key presses. Its stub `fetch` resolves URLs
+  with `new URL`, as a browser does. The Xvfb/xev test checks that `ctrl+space` and
+  `ctrl+question` arrive. Still 22 tests and no new crates.
+
+**Why this step**
+Reading the key path before the hands-on check showed that ctrl+space (autocomplete in many
+editors) could not work: the page put a literal space in the query string. Shortcuts on
+shifted symbols had the same gap in the table.
+
+**Gotcha worth sharing**
+I expected ctrl+space to fail with a 400, because a space isn't in the server's keysym
+allow-list. The server never saw the space. Browsers trim trailing spaces from a URL before
+sending it, so `/input?t=key&k=ctrl+ ` went out as `k=ctrl+`, which the allow-list accepts.
+The test's stub `fetch` recorded the raw string, so it couldn't show this. Adding one
+`new URL(...)` line to the stub did. The old test also tried only one punctuation shortcut,
+`ctrl+/`, and passed while 22 of the 95 printable characters had no Wayland mapping. With an
+input set that small, loop over all of it.
+
+**Next step**
+Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
+and on a real X11 desktop, then mark M2 done and start M3.
