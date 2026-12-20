@@ -124,7 +124,7 @@ pub fn xdotool_args(ev: &InputEvent) -> Vec<String> {
             button.to_string(),
         ],
         InputEvent::Move { x, y } => vec!["mousemove".into(), x.to_string(), y.to_string()],
-        InputEvent::Key(k) => vec!["key".into(), "--".into(), k.clone()],
+        InputEvent::Key(k) => vec!["key".into(), "--".into(), xdotool_combo(k)],
         InputEvent::Char(c) => vec!["type".into(), "--".into(), c.to_string()],
         // X has no wheel axis: buttons 4 and 5 are one notch up and down.
         InputEvent::Scroll { x, y, steps } => vec![
@@ -137,6 +137,18 @@ pub fn xdotool_args(ev: &InputEvent) -> Vec<String> {
             if *steps < 0 { "4" } else { "5" }.into(),
         ],
     }
+}
+
+/// F1..F12 go to xdotool as X keycodes (evdev code + 8). By keysym, xdotool 3.20160805 holds
+/// Alt down with them under xkb-data 2.46 (Ubuntu 26.04), whose F-key type maps Alt to level 1.
+fn xdotool_combo(k: &str) -> String {
+    k.split('+')
+        .map(|part| match part.strip_prefix('F').map(str::parse::<u8>) {
+            Some(Ok(1..=12)) => (evdev_code(part).unwrap() + 8).to_string(),
+            _ => part.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 /// Linux evdev key codes (`linux/input-event-codes.h`) for the keysyms the page sends.
@@ -161,6 +173,24 @@ fn evdev_code(name: &str) -> Option<u16> {
         "Down" => 108,
         "Next" => 109,
         "Delete" => 111,
+        "minus" => 12,
+        "equal" => 13,
+        "bracketleft" => 26,
+        "bracketright" => 27,
+        "semicolon" => 39,
+        "apostrophe" => 40,
+        "grave" => 41,
+        "backslash" => 43,
+        "comma" => 51,
+        "period" => 52,
+        "slash" => 53,
+        // F1..F10 are 59..68; F11 and F12 were added later as 87 and 88.
+        "F11" => 87,
+        "F12" => 88,
+        f if f.starts_with('F') => match f[1..].parse::<u16>() {
+            Ok(n @ 1..=10) => 58 + n,
+            _ => return None,
+        },
         _ => {
             let mut chars = name.chars();
             let c = chars.next().filter(|_| chars.next().is_none())?;
@@ -455,6 +485,11 @@ mod tests {
             xdotool_args(&InputEvent::Key("Return".into())),
             ["key", "--", "Return"]
         );
+        let key = |k: &str| xdotool_args(&InputEvent::Key(k.into()));
+        assert_eq!(key("F5"), ["key", "--", "71"]);
+        assert_eq!(key("ctrl+F12"), ["key", "--", "ctrl+96"]);
+        assert_eq!(key("F"), ["key", "--", "F"]);
+        assert_eq!(key("F13"), ["key", "--", "F13"]);
     }
 
     #[test]
@@ -497,7 +532,16 @@ mod tests {
         );
         assert_eq!(ok("super+1"), ["key", "125:1", "2:1", "2:0", "125:0"]);
         assert_eq!(ok("alt+m"), ["key", "56:1", "50:1", "50:0", "56:0"]);
+        assert_eq!(ok("shift+Tab"), ["key", "42:1", "15:1", "15:0", "42:0"]);
+        assert_eq!(ok("F1"), ["key", "59:1", "59:0"]);
+        assert_eq!(ok("F10"), ["key", "68:1", "68:0"]);
+        assert_eq!(ok("F12"), ["key", "88:1", "88:0"]);
+        assert_eq!(ok("ctrl+slash"), ["key", "29:1", "53:1", "53:0", "29:0"]);
+        assert_eq!(ok("ctrl+minus"), ["key", "29:1", "12:1", "12:0", "29:0"]);
         assert!(key("F13").is_err());
+        assert!(key("F0").is_err());
+        // A lone `F` is still the letter (shift+f), not a function key.
+        assert_eq!(ok("F"), ["key", "42:1", "33:1", "33:0", "42:0"]);
         assert!(key("ctrl+Ctrl").is_err());
     }
 
@@ -662,6 +706,8 @@ mod tests {
         inject("t=key&k=ctrl+c");
         inject("t=key&k=Return");
         inject("t=char&c=45"); // '-'
+        inject("t=key&k=ctrl+slash");
+        inject("t=key&k=F5");
 
         // xev's stdout is a pipe, so C stdio may block-buffer it. Stopping the server makes
         // xev exit on an X I/O error through `exit()`, which flushes; killing xev might not.
@@ -683,6 +729,9 @@ mod tests {
                 "c",
                 "Return",
                 "minus",
+                "Control_L", // ctrl+slash
+                "slash",
+                "F5",
             ],
             "{log}"
         );

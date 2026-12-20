@@ -254,3 +254,33 @@ behaves in a real browser.
 **Next step**
 Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
 and on a real X11 desktop, then mark M2 done and start M3.
+
+## 2026-12-18 — M2: shift+named keys, F1–F12 and punctuation shortcuts
+
+**What changed**
+- The page now adds `shift+` to named keys (`shift+Tab`), sends F1–F12, and spells
+  punctuation in shortcuts as keysyms (`ctrl+/` → `ctrl+slash`) via a small `PUNCT` table.
+- The ydotool evdev table gained F1–F12 (59–68, then 87/88) and the US punctuation keys.
+- The Node page test fires shift+Tab, F5, ctrl+/ and a shifted `?`, and now also checks
+  that every key request the page sends has a Wayland mapping. The Xvfb/xev test checks
+  that `ctrl+slash` and `F5` arrive as `Control_L slash` and `F5`. No new crates.
+
+**Why this step**
+Before this, shift+Tab arrived as plain Tab (reverse focus didn't work), F-keys were dropped
+by the page, and shortcuts like ctrl+/ (comment line in most editors) were sent as
+`ctrl+/`, which the server's `[A-Za-z0-9_+]` keysym allow-list correctly rejected with a 400.
+These are everyday keys for anyone using a remote editor or terminal, and they should work
+before the hands-on M2 check, not be found during it.
+
+**Gotcha worth sharing**
+Shift is the odd one out among modifiers in the browser. With ctrl, `e.key` is still the
+unshifted character (`/`), so you forward ctrl as a modifier. With shift, `e.key` is
+already the shifted result (`?`), so forwarding shift as well would type shift+`?`.
+So shift has to be forwarded only for named keys (Tab, arrows, F-keys) and dropped for
+characters. Also, in the kernel's key codes F11 and F12 don't follow F10: F1–F10 are 59–68,
+but F11/F12 are 87/88, added after the original 84-key AT layout. A `58 + n` formula is
+wrong for exactly those two keys.
+
+**Next step**
+Hands-on check on a Wayland session with `ydotoold` (clicks, drag, wheel direction, keys)
+and on a real X11 desktop, then mark M2 done and start M3.
