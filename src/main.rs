@@ -85,9 +85,13 @@ const KEYS = {Enter: 'Return', Backspace: 'BackSpace', Tab: 'Tab', Escape: 'Esca
   Home: 'Home', End: 'End', PageUp: 'Prior', PageDown: 'Next'};
 for (let i = 1; i <= 12; i++) KEYS['F' + i] = 'F' + i;
 // Keysym names for shortcuts like ctrl+/; the server only accepts [A-Za-z0-9_+].
-const PUNCT = {'-': 'minus', '=': 'equal', '[': 'bracketleft', ']': 'bracketright',
-  ';': 'semicolon', "'": 'apostrophe', '`': 'grave', '\\': 'backslash', ',': 'comma',
-  '.': 'period', '/': 'slash'};
+const PUNCT = {' ': 'space', '-': 'minus', '=': 'equal', '[': 'bracketleft',
+  ']': 'bracketright', ';': 'semicolon', "'": 'apostrophe', '`': 'grave', '\\': 'backslash',
+  ',': 'comma', '.': 'period', '/': 'slash', '!': 'exclam', '@': 'at', '#': 'numbersign',
+  '$': 'dollar', '%': 'percent', '^': 'asciicircum', '&': 'ampersand', '*': 'asterisk',
+  '(': 'parenleft', ')': 'parenright', '_': 'underscore', '+': 'plus', '{': 'braceleft',
+  '}': 'braceright', ':': 'colon', '"': 'quotedbl', '~': 'asciitilde', '|': 'bar',
+  '<': 'less', '>': 'greater', '?': 'question'};
 document.addEventListener('keydown', e => {
   const mods = (e.ctrlKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + (e.metaKey ? 'super+' : '');
   // Shift only matters for named keys (shift+Tab); for characters it is already in e.key.
@@ -437,7 +441,8 @@ const frame = Object.assign(on('frame'), {naturalWidth: 1920, naturalHeight: 108
 globalThis.document = Object.assign(on('doc'), {getElementById: () => frame});
 globalThis.setTimeout = () => {};
 globalThis.fetch = (url, o) => {
-  sent.push(`${o.method} ${url} ${o.headers['X-Tailremote']}`);
+  const u = new URL(url, 'http://localhost'); // as a browser does: trims spaces, drops #...
+  sent.push(`${o.method} ${u.pathname}${u.search} ${o.headers['X-Tailremote']}`);
   return Promise.resolve({status: 204});
 };
 const fire = (target, type, e) =>
@@ -461,6 +466,11 @@ fire('doc', 'keydown', {key: '/', ctrlKey: true});
 fire('doc', 'keydown', {key: '?', shiftKey: true}); // shift is already in the character
 fire('doc', 'keydown', {key: 'é'});
 fire('doc', 'keydown', {key: 'Shift'});
+fire('doc', 'keydown', {key: ' ', ctrlKey: true});
+fire('doc', 'keydown', {key: '?', ctrlKey: true, shiftKey: true});
+fire('doc', 'keydown', {key: '+', ctrlKey: true, shiftKey: true});
+for (let c = 32; c < 127; c++) // every printable ASCII character as an alt shortcut
+  fire('doc', 'keydown', {key: String.fromCharCode(c), altKey: true});
 queue.then(() => console.log(sent.join('\n')));
 "#;
         let child = Command::new("node")
@@ -493,8 +503,10 @@ queue.then(() => console.log(sent.join('\n')));
                     .unwrap_or_else(|| panic!("not a POST with the input header: {l}"))
             })
             .collect();
+        let (alt_shortcuts, rest): (Vec<&str>, Vec<&str>) =
+            queries.iter().partition(|q| q.starts_with("t=key&k=alt+"));
         assert_eq!(
-            queries,
+            rest,
             [
                 "t=down&x=960&y=540&b=1",
                 "t=move&x=1000&y=560",
@@ -508,8 +520,17 @@ queue.then(() => console.log(sent.join('\n')));
                 "t=key&k=ctrl+slash",
                 "t=char&c=63",
                 "t=char&c=233",
+                "t=key&k=ctrl+space",
+                "t=key&k=ctrl+question",
+                "t=key&k=ctrl+plus",
             ]
         );
+        // No two characters may collapse into the same Wayland key press.
+        let presses: std::collections::HashSet<_> = alt_shortcuts
+            .iter()
+            .filter_map(|q| input::ydotool_args(&input::parse_input(q).ok()?).ok())
+            .collect();
+        assert_eq!(presses.len(), 95, "{alt_shortcuts:?}");
         for q in queries {
             let ev = input::parse_input(q).unwrap_or_else(|e| panic!("server rejects `{q}`: {e}"));
             // Every key the page sends must also exist in the Wayland (evdev) table.
